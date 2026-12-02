@@ -63,6 +63,7 @@ class V850Tests(unittest.TestCase):
         self.link = v850.V850Link(self.path, os.path.join(self.dir, 'v850.log'))
         self.link.start()
         self.guest.accept()
+        self.assertTrue(self.wait(lambda: self.link.stats['connected']))
 
     def tearDown(self):
         self.link.stop()
