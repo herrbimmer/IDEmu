@@ -95,6 +95,12 @@ class MostBridge(object):
         self._acked = {}
         self._hold = False
         self.car = MostCar(self)
+        self.registered = set()  # (FBlock, instance) registered with the guest's `most`
+        # every message the head unit sends to the cluster's FBlocks (TAP_FBLOCKS), Notification subscriptions included, in order (GET /api/most/tap)
+        import collections
+        self.tap = collections.deque(maxlen=self.TAP_MAX)
+        self.tap_seq = 0
+        self.hud = MostHudTerminal(self)
 
     @staticmethod
     def parse(p):
@@ -144,7 +150,7 @@ class MostBridge(object):
             frames = [f.hex() for f in q.values()]
         return {'hello': self.hello is not None, 'client': self.CLIENT, 'device_id': self.device_id, 'subs': [[k[0], k[1], {'%x' % f: d for f, d in v.items()}] for k, v in self.subs.items()],
                 'acked': [list(k) for k in self._acked], 'sent': [[k[0], k[1], k[2], v.hex()] for k, v in self.car._sent.items()], 'avg_speed': self.car.avg_speed, 'avg_cons': self.car.avg_cons,
-                'trip': [self.car.trip_start, self.car.trip_odo], 'pending': frames}
+                'trip': [self.car.trip_start, self.car.trip_odo], 'pending': frames, 'devices': sorted(self.registered)}
 
     def import_state(self, d):
         self.hello = {} if d['hello'] else None      # já registrado: o `most` não vai repetir o "hello"
@@ -154,6 +160,7 @@ class MostBridge(object):
         self._acked = {tuple(k): time.time() for k in d.get('acked', ())}
         self.car.avg_speed, self.car.avg_cons = d['avg_speed'], d['avg_cons']
         self.car.trip_start, self.car.trip_odo = d.get('trip') or (None, None)
+        self.registered = {tuple(x) for x in d.get('devices', ())}
         for f in d.get('pending', ()):
             self._enqueue(bytes.fromhex(f))
 
@@ -177,8 +184,27 @@ class MostBridge(object):
     # telefone: Bluetooth (0x54/0), Telephone (0x50/1..4) e GeneralPhoneBook (0x51/0). No carro quem os serve é o processo Connectivity (/opt/conn, fora do disco do IDEmu).
     # Só têm efeito com PHONE_TYPE=internal_phone na codificação (sem ela o CDevCarBluetooth ignora o MOST e o HMI não assina nada). IDEMU_PHONE_DEVICES=0 não os registra
     PHONE_DEVICES = ((0x54, 0), (0x50, 1), (0x50, 2), (0x50, 3), (0x50, 4), (0x51, 0))
+    # HUD terminal: FBlock 0x82 instance 0, which on an F-series car the instrument cluster hosts. HmiMain3D's CPxyHUD_Terminal (HUD settings) and the
+    # navigation's HUD guidance talk to it; served by MostHudTerminal. Opt-in: IDEMU_HUD_DEVICES=1 registers it at boot (docs/API.md, "HUD terminal")
+    HUD_DEVICES = ((0x82, 0),)
+    # the cluster's FBlocks whose incoming messages GET /api/most/tap keeps: HUD terminal 0x82, Kombi 0xE0, HUD 0xE1
+    TAP_FBLOCKS = (0x82, 0xE0, 0xE1)
+    TAP_MAX = 4000
+
+    def tap_add(self, m):
+        """Keeps a message the head unit sent to one of the cluster's FBlocks (TAP_FBLOCKS) for GET /api/most/tap."""
+        self.tap_seq += 1
+        self.tap.append({'seq': self.tap_seq, 't': round(time.time(), 3), 'dst': m.dst, 'src': m.src, 'fblock': m.fblock, 'inst': m.inst,
+                         'func': m.func, 'op': m.op, 'data': bytes(m.data).hex()})
+
+    def tap_since(self, since=0, limit=500):
+        """(seq, messages): the kept messages after `since`, at most `limit`. `seq` is the number of the last one returned, or the latest number when none
+        is newer, so that a reader that asks again with since=seq misses nothing; a reader whose `since` is above `seq` is looking at an older ring."""
+        out = [e for e in list(self.tap) if e['seq'] > since][:max(1, limit)]
+        return (out[-1]['seq'] if out else self.tap_seq), out
 
     def register_devices(self, devs):
+        self.registered |= set(devs)
         keys = [(fb << 8) | inst for fb, inst in devs]
         for i in range(0, len(keys), 40):
             ch = keys[i:i + 40]
@@ -196,7 +222,8 @@ class MostBridge(object):
         import os
         sel = os.environ.get('IDEMU_MOST_DEVICES', 'core')
         devs = self.hmi_devices() if sel == 'all' else self.CORE_DEVICES + (self.NAV_DEVICES if os.environ.get('IDEMU_NAV_DEVICES', '1') != '0' else ()) + \
-            (self.PHONE_DEVICES if os.environ.get('IDEMU_PHONE_DEVICES', '1') != '0' else ()) if sel == 'core' else ()
+            (self.PHONE_DEVICES if os.environ.get('IDEMU_PHONE_DEVICES', '1') != '0' else ()) + \
+            (self.HUD_DEVICES if os.environ.get('IDEMU_HUD_DEVICES', '0') == '1' else ()) if sel == 'core' else ()
         self.register_devices(devs)
 
     RETRY_ACK_S = 30.0       # intervalo mínimo entre acks de Notification de uma propriedade sem valor conhecido
@@ -205,6 +232,8 @@ class MostBridge(object):
         """Telegrama do HMI/MSS para um dos FBlocks que registramos."""
         k = (m.fblock, m.inst, m.func, m.op)
         self.counts[k] = self.counts.get(k, 0) + 1
+        if m.fblock in self.TAP_FBLOCKS:
+            self.tap_add(m)
         if m.func != 1:
             import time as _t
             sk = (m.fblock, m.inst, m.func); old = self.seen.get(sk)
@@ -213,6 +242,8 @@ class MostBridge(object):
             fkt = _st.unpack('>H', m.data[3:5])[0]
             self.subs.setdefault((m.fblock, m.inst), {})[fkt] = _st.unpack('>H', m.data[1:3])[0]     # fkt -> dispositivo ouvinte
             data = self.car.status_for(m.fblock, m.inst, fkt) if self.car is not None else None        # valor inicial da propriedade assinada
+            if data is None and (m.fblock, m.inst) == MostHudTerminal.TARGET:
+                data = self.hud.status_for(fkt)
             # O HMI repete a assinatura ("notification retry") até receber um Status. Para as propriedades sem valor conhecido (~50, ~30 repetições/s no total), responder a cada repetição
             # saturava o canal 25: o guest descartava mensagens ("rx: fila cheia") com o `most` sob pressão. Elas recebem o ack só de vez em quando; repetir não adianta nada.
             now, key = time.time(), (m.fblock, m.inst, fkt)
@@ -222,6 +253,8 @@ class MostBridge(object):
             if data is not None:
                 self.publish(m.fblock, fkt, data, m.inst)
                 self.car._sent[(m.fblock, m.inst, fkt)] = data
+        elif (m.fblock, m.inst) == MostHudTerminal.TARGET:                            # HUD terminal call or property
+            self.hud.on_message(m)
         elif m.fblock == 0xDA and self.car is not None and self.car.map_set(m.inst, m.func, m.op, m.data):
             self.link.log('ponte25 mapa <- %03x op=%d %s' % (m.func, m.op, m.data.hex()))
             data = self.car.status_for(m.fblock, m.inst, m.func)
@@ -621,3 +654,238 @@ class MostCar(object):
                     self._sent[(fb, inst, fkt)] = data
                     n += self.bridge.publish(fb, fkt, data, inst)
         return n
+
+
+class MostHudTerminal(object):
+    """Stand-in for the instrument cluster's HUD terminal, FBlock 0x82 instance 0 (docs/API.md, "HUD terminal"); registered only with
+    IDEMU_HUD_DEVICES=1 (or IDEMU_MOST_DEVICES=all).
+
+    On an F-series car the cluster hosts it and draws what the head unit asks for in the HUD, or in its own display, from elements the
+    cluster owns (panel, texts, pictures, bars, polygons), each addressed by a 16-bit handle in the first two bytes of every call. Calls
+    are methods sent as StartResultAck (op 6); the cluster answers ResultAck (op 0x0D) or ErrorAck (op 9, `handle code param`). Here:
+
+      * every call is answered CALL_DELAY_S later, in order, with a ResultAck carrying the call's own data (as a 6WB cluster echoes
+        227), except: C04 ImageGetSize in the 2-byte form `handle` -> `handle width height` from SIZES, an unknown handle -> ErrorAck
+        `handle 06 01` (handle not valid for that function); C04 in the 3-byte form `handle 01` -> Error (op 0x0F) `05`, at once;
+        C05 ImageAddBitmap -> `handle id 01` (id = the call's tenth byte);
+      * properties (Set 0, Get 1, SetGet 2) keep the last value per function and answer Status (op 0x0C) to the asker and to the
+        subscriber; C01 (HUD selection) starts as `5c 78`;
+      * `state()` keeps a light model of the calls (CreateInstance names, visibility, texts, bars, bitmap and polygon counts) and the
+        last calls with their answers; `scene()` keeps what is needed to draw the terminal (polygons and circles with their colours,
+        texts, visibility, bitmaps decoded from RLE32, positions), which the Cluster tab paints (web/cluster.js).
+
+    C01, SIZES, the C04 forms and the 0.25 s answer time are what an F80 M3's cluster (6WA) answered on a real car; other clusters
+    differ (a 6WB answers other sizes). The handles and the call formats follow what the factory navigation and open-source HUD
+    senders use. How a given cluster draws each call, and where, only the car shows."""
+    TARGET = (0x82, 0)
+    OP_SET, OP_GET, OP_SETGET, OP_STARTRESULTACK = 0, 1, 2, 6
+    OP_ERRORACK, OP_STATUS, OP_RESULTACK, OP_ERROR = 9, 0x0C, 0x0D, 0x0F
+    PROPERTY_DEFAULTS = {0xC01: bytes.fromhex('5c78')}
+    # C04 sizes (width, height) by handle: h1 the panel, h2-h4 and h9-h10 text areas, h5-h8 the 120 x 72 navigation picture
+    SIZES = {1: (250, 89), 2: (250, 27), 3: (68, 25), 4: (31, 22), 5: (120, 72), 6: (120, 72), 7: (120, 72), 8: (120, 72), 9: (184, 17), 10: (184, 17)}
+    CALL_DELAY_S = 0.25
+    RECENT = 200
+    SCENE_ITEMS = 400          # drawn items kept per handle (a polygon or a circle each)
+    SCENE_BITMAPS = 2          # bitmaps kept per handle, the newest
+    # names of the calls (FktID) for state(); 20E and 219 are named after what they do, 218 and C09 are not known
+    NAMES = {0x200: 'CreateInstance', 0x201: 'GetInstanceId', 0x203: 'Reset', 0x204: 'SetVisibility', 0x205: 'GetVisibility', 0x20E: 'SwitchVisibility',
+             0x210: 'TextareaSetText', 0x218: 'Unknown218', 0x219: 'LineWidth', 0x21B: 'FillColour', 0x21C: 'FillMode', 0x21D: 'ImageAddPolygon',
+             0x220: 'ImageRemoveAllItems', 0x226: 'BargraphType', 0x227: 'PotentiometerSetValue', 0x229: 'BargraphRange',
+             0x22B: 'FrameAddItem', 0xC01: 'HUDSelection', 0xC04: 'ImageGetSize', 0xC05: 'ImageAddBitmap', 0xC06: 'ImageMove',
+             0xC07: 'AnimationSetGuidingStep', 0xC09: 'C09'}
+
+    def __init__(self, bridge):
+        import collections
+        self.bridge = bridge
+        self.props = dict(self.PROPERTY_DEFAULTS)
+        self.elements = {}                 # handle -> {'name','visible','text','bar','bitmaps','polygons'}
+        self.drawn = {}                    # handle -> {'items','bitmaps','fill','line','width','mode','pos'}
+        self.created = []                  # CreateInstance names in order
+        self.counts = {}                   # FktID -> number of calls
+        self.recent = collections.deque(maxlen=self.RECENT)
+        self._q = None
+        self._last_due = 0.0
+
+    def enabled(self):
+        """True when 0x82/0 is registered with the guest's `most` (the HMI only talks to a registered terminal)."""
+        return self.TARGET in self.bridge.registered
+
+    def status_for(self, fkt):
+        return self.props.get(fkt)
+
+    def _el(self, h):
+        return self.elements.setdefault(h, {'name': None, 'visible': None, 'text': None, 'bar': None, 'bitmaps': 0, 'polygons': 0})
+
+    def _sc(self, h):
+        return self.drawn.setdefault(h, {'items': {}, 'bitmaps': [], 'fill': None, 'line': None, 'width': 1, 'mode': None, 'pos': None})
+
+    @staticmethod
+    def _rle32(data, w, hmax):
+        """RLE32 pictures: [0x80|n][A B G R] repeats a pixel n times, [n][n pixels] are literals, rows run on, zero padding at the end.
+        Returns (RGBA bytes, rows); stops at anything short or at w x hmax pixels."""
+        out, i, total = bytearray(), 0, w * hmax
+        while i < len(data) and len(out) < total * 4:
+            c = data[i]; i += 1
+            n = c & 0x7F
+            if n == 0:
+                break
+            if c & 0x80:
+                if i + 4 > len(data):
+                    break
+                a, b, g, r = data[i:i + 4]; i += 4
+                out += bytes((r, g, b, a)) * n
+            else:
+                if i + 4 * n > len(data):
+                    break
+                for _ in range(n):
+                    a, b, g, r = data[i:i + 4]; i += 4
+                    out += bytes((r, g, b, a))
+        rows = min(hmax, len(out) // (4 * w)) if w else 0
+        return bytes(out[:rows * w * 4]), rows
+
+    def _draw(self, f, d):
+        """The drawing calls, into the scene; every length is checked, anything short is left out."""
+        if len(d) < 2:
+            return
+        h = int.from_bytes(d[0:2], 'big')
+        s16 = lambda b: int.from_bytes(b, 'big', signed=True)
+        if f == 0x203:                                                       # Reset: start over
+            self.drawn = {}
+        elif f in (0x218, 0x219, 0x21B, 0x21C) and len(d) >= 3:              # styles for what follows: line colour (218, a guess), line width, fill colour, fill mode
+            self._sc(h)[{0x218: 'line', 0x219: 'width', 0x21B: 'fill', 0x21C: 'mode'}[f]] = d[2]
+        elif f == 0x21D and len(d) >= 6 and d[4] in (2, 3) and 1 <= d[5] <= 99 and len(d) >= 6 + 4 * d[5]:
+            e, item = self._sc(h), int.from_bytes(d[2:4], 'big')               # `handle item type(2 line, 3 filled) n x1 y1 ... xn yn`
+            pts = [[s16(d[6 + 4 * i:8 + 4 * i]), s16(d[8 + 4 * i:10 + 4 * i])] for i in range(d[5])]
+            if len(e['items']) < self.SCENE_ITEMS or item in e['items']:
+                e['items'][item] = {'kind': 'poly', 'filled': d[4] == 3, 'pts': pts, 'fill': e['fill'], 'line': e['line'], 'width': e['width']}
+        elif f in (0x21E, 0xC09) and len(d) >= 19 and d[4] in (2, 3):         # `handle item type cx cy size a0 a1` (angles in tenths of a degree)
+            e, item, size = self._sc(h), int.from_bytes(d[2:4], 'big'), s16(d[9:11])
+            if len(e['items']) < self.SCENE_ITEMS or item in e['items']:
+                e['items'][item] = {'kind': 'circle', 'filled': d[4] == 3, 'cx': s16(d[5:7]), 'cy': s16(d[7:9]),
+                                    'r': size if f == 0x21E else size / 2.0,     # 21E takes a radius, C09 a diameter
+                                    'a0': int.from_bytes(d[11:15], 'big', signed=True) / 10.0,
+                                    'a1': int.from_bytes(d[15:19], 'big', signed=True) / 10.0,
+                                    'fill': e['fill'], 'line': e['line'], 'width': e['width']}
+        elif f == 0x220:
+            e = self._sc(h); e['items'] = {}; e['bitmaps'] = []
+        elif f == 0xC05 and len(d) >= 10 and h in self.SIZES:                 # `handle x y ... id RLE32`, decoded at the handle's width
+            import base64
+            w, hmax = self.SIZES[h]
+            rgba, rows = self._rle32(d[10:], w, hmax)
+            if rows:
+                e = self._sc(h)
+                e['bitmaps'] = (e['bitmaps'] + [{'x': s16(d[2:4]), 'y': s16(d[4:6]), 'w': w, 'h': rows, 'id': d[9],
+                                                 'rgba': base64.b64encode(rgba).decode('ascii')}])[-self.SCENE_BITMAPS:]
+        elif f == 0xC06 and len(d) >= 6:
+            self._sc(h)['pos'] = [s16(d[2:4]), s16(d[4:6])]
+
+    def scene(self):
+        """What the terminal would show: per handle its size, visibility, text, bar and drawn items."""
+        out = {}
+        for h in sorted(set(self.elements) | set(self.drawn)):
+            e, sc = self.elements.get(h, {}), self.drawn.get(h, {})
+            out['%d' % h] = {'size': list(self.SIZES[h]) if h in self.SIZES else None, 'visible': e.get('visible'), 'text': e.get('text'),
+                             'bar': e.get('bar'), 'pos': sc.get('pos'), 'items': list(sc.get('items', {}).values()), 'bitmaps': sc.get('bitmaps', [])}
+        return {'handles': out, 'c01': self.props.get(0xC01, b'').hex(), 'enabled': self.enabled()}
+
+    @staticmethod
+    def _text(enc, raw):
+        """210 text: encoding 00 = UTF-16BE ending 00 00, 01 = ISO-8859-15 ending 00."""
+        try:
+            if enc == 0:
+                raw = raw[:len(raw) & ~1]
+                return raw.decode('utf-16-be', 'replace').split('\0')[0]
+            return raw.decode('iso-8859-15', 'replace').split('\0')[0]
+        except Exception:
+            return raw.hex()
+
+    def _model(self, m):
+        d, f = bytes(m.data), m.func
+        h = int.from_bytes(d[0:2], 'big') if len(d) >= 2 else None
+        if f == 0x200 and len(d) > 5:
+            name = d[5:].split(b'\0')[0].decode('latin-1', 'replace'); self.created.append(name)
+            self._el(h)['name'] = name
+        elif f == 0x203:
+            self.elements.clear()
+        elif f == 0x204 and len(d) >= 3:
+            self._el(h)['visible'] = d[2]
+        elif f == 0x20E and len(d) >= 4:                                     # SwitchVisibility `hide show` (a double buffer's swap)
+            self._el(h)['visible'] = 0
+            self._el(int.from_bytes(d[2:4], 'big'))['visible'] = 1
+        elif f == 0x210 and len(d) >= 3:
+            self._el(h)['text'] = self._text(d[2], d[3:])
+        elif f == 0x227 and len(d) >= 3:
+            self._el(h)['bar'] = int.from_bytes(d[2:6], 'big', signed=True) if len(d) >= 6 else d[2]
+        elif f == 0xC05 and h is not None:
+            self._el(h)['bitmaps'] += 1
+        elif f == 0x21D and h is not None:
+            self._el(h)['polygons'] += 1
+        elif f == 0x220 and h is not None:
+            e = self._el(h); e['bitmaps'] = 0; e['polygons'] = 0
+
+    def _answer(self, m, op, data, delay=0.0):
+        """Sends the answer now, or `delay` s after the call through one ordered queue (answers keep the calls' order, as the cluster's do)."""
+        msg = MostMessage(m.src, m.dst, m.fblock, m.inst, m.func, op, data)
+        if delay <= 0:
+            self.bridge.send_most(msg)
+            return op, data
+        if self._q is None:
+            import queue
+            self._q = queue.Queue()
+            threading.Thread(target=self._sender, name='hud-terminal', daemon=True).start()
+        due = max(time.time() + delay, self._last_due); self._last_due = due
+        self._q.put((due, msg))
+        return op, data
+
+    def _sender(self):
+        while True:
+            due, msg = self._q.get()
+            wait = due - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                self.bridge.send_most(msg)
+            except Exception:
+                pass
+
+    def on_message(self, m):
+        d = bytes(m.data)
+        self.counts[m.func] = self.counts.get(m.func, 0) + 1
+        ans = None
+        if m.op == self.OP_STARTRESULTACK:
+            self._model(m)
+            try:
+                self._draw(m.func, d)
+            except Exception:                                              # a malformed call never stops the answers
+                pass
+            dl = self.CALL_DELAY_S
+            if m.func == 0xC04 and len(d) != 2:
+                ans = self._answer(m, self.OP_ERROR, b'\x05')
+            elif m.func == 0xC04:
+                h = int.from_bytes(d[0:2], 'big')
+                if h in self.SIZES:
+                    w, hh = self.SIZES[h]; ans = self._answer(m, self.OP_RESULTACK, d[0:2] + _st.pack('>HH', w, hh), dl)
+                else:
+                    ans = self._answer(m, self.OP_ERRORACK, d[0:2] + b'\x06\x01', dl)
+            elif m.func == 0xC05 and len(d) >= 10:
+                ans = self._answer(m, self.OP_RESULTACK, d[0:2] + d[9:10] + b'\x01', dl)
+            else:
+                ans = self._answer(m, self.OP_RESULTACK, d, dl)
+        elif m.op in (self.OP_SET, self.OP_SETGET):
+            self.props[m.func] = d
+            ans = self._answer(m, self.OP_STATUS, d)
+            dev = self.bridge.subs.get(self.TARGET, {}).get(m.func)
+            if dev is not None and dev != m.src:
+                self.bridge.publish(m.fblock, m.func, d, m.inst)
+        elif m.op == self.OP_GET and m.func in self.props:
+            ans = self._answer(m, self.OP_STATUS, self.props[m.func])
+        self.recent.append({'t': round(time.time(), 3), 'src': m.src, 'func': m.func, 'name': self.NAMES.get(m.func), 'op': m.op, 'data': d.hex(),
+                            'answer_op': ans[0] if ans else None, 'answer': ans[1].hex() if ans else None})
+
+    def state(self, n=50):
+        return {'fblock': self.TARGET[0], 'inst': self.TARGET[1], 'enabled': self.enabled(),
+                'calls': {'%03x' % k: v for k, v in sorted(self.counts.items())},
+                'properties': {'%03x' % k: v.hex() for k, v in sorted(self.props.items())}, 'created': list(self.created),
+                'elements': {'%04x' % k: v for k, v in sorted(self.elements.items())},
+                'subscriptions': sorted('%03x' % f for f in self.bridge.subs.get(self.TARGET, {})),
+                'recent': list(self.recent)[-max(1, min(int(n), self.RECENT)):], 'scene': self.scene()}

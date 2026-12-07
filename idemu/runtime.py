@@ -142,6 +142,8 @@ class Runtime:
     def snapshot_key(self):
         """Muda quando qualquer coisa que o snapshot embute muda: imagens (inclusive shim.img, onde fica a codificação), binários, CPU."""
         parts = [SNAP_FORMAT, CPU, SETBITS, os.environ.get('IDEMU_CPU'), os.environ.get('IDEMU_QEMU_EXTRA')] + ([SMP] if SMP > 1 else [])
+        if os.environ.get('IDEMU_HUD_DEVICES', '0') == '1':      # the HUD terminal is registered at the first boot only: a snapshot without it would lack it
+            parts.append('hud')
         for p in [os.path.join(self.img, n) for n in ('boot.ifs', 'sda.img', 'sdb.img', 'shim.img')] + [QEMU_ARM, GLHOST, os.path.join(HERE, 'data', 'stub.bin')]:
             st = os.stat(p); parts.append((os.path.basename(p), st.st_size, int(st.st_mtime)))
         return hashlib.sha256(repr(parts).encode()).hexdigest()

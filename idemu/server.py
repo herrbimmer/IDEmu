@@ -684,6 +684,12 @@ class H(BaseHTTPRequestHandler):
             if not getattr(rt, 'can', None): raise ApiError('o cluster e o HUD só existem com um ambiente em execução', 409)
             v = getattr(rt, 'v850', None)
             return cluster.snapshot(rt.can, getattr(rt, 'gps', None), v.bridge if v else None)
+        if path == 'hud':                                # iDrive 5/6: the HUD terminal 0x82/0 (idemu/most.py MostHudTerminal; IDEMU_HUD_DEVICES=1)
+            rt = A.need_rt(); v = getattr(rt, 'v850', None)
+            if not v or getattr(rt, 'kind', None): raise ApiError('o terminal do HUD só existe no iDrive 5/6 em execução com o V850 virtual', 409)
+            try: n = int(q.get('n', 50))
+            except ValueError: raise ApiError('n: número de chamadas recentes (1..200)', 400)
+            return v.bridge.hud.state(n)
         if path == 'v850/seen':                          # depuração: últimas mensagens Set/Get do HMI por (FBlock, instância, função)
             rt = A.need_rt(); v = getattr(rt, 'v850', None)
             if not v: raise ApiError('V850 virtual indisponível', 409)
@@ -767,6 +773,13 @@ class H(BaseHTTPRequestHandler):
         raise ApiError('rota desconhecida: ' + path, 404)
     def api_vehicle(self, m, path, q, d):
         rt = APP.need_rt()
+        if path == 'most/tap' and not getattr(rt, 'kind', None):     # iDrive 5/6: what the head unit sent to the cluster's FBlocks 0x82/0xE0/0xE1, in order
+            v = getattr(rt, 'v850', None)
+            if not v: raise ApiError('o terminal do HUD só existe no iDrive 5/6 em execução com o V850 virtual', 409)
+            try: since, limit = int(q.get('since', 0)), int(q.get('limit', 500))
+            except ValueError: raise ApiError('since e limit: números inteiros', 400)
+            seq, msgs = v.bridge.tap_since(since, min(max(1, limit), v.bridge.TAP_MAX))
+            return {'seq': seq, 'messages': msgs}
         if getattr(rt, 'kind', None) != 'cic': raise ApiError('o veículo virtual por MOST/IOC só existe para o CIC', 400)
         if path == 'vehicle/state': return rt.vehicle_state()
         if m != 'POST' and path in ('vehicle/set', 'most/send'): raise ApiError('use POST', 405)

@@ -68,6 +68,98 @@
     </g>
   </svg>`;
 
+  /* ---- the HUD terminal 82/00 (iDrive 5/6, IDEMU_HUD_DEVICES=1): what the head unit asks the cluster to draw in the HUD, painted from
+     GET /api/hud's scene (idemu/most.py MostHudTerminal). Element sizes come from the scene (an F80 M3 cluster's answers); where each
+     element sits is a guess from photos (the navigation picture on the right, texts below). Palette entries 0 and 1 are what that car
+     showed, 4-7 came out almost invisible there and 16-31 showed nothing; 10 is drawn near black (the factory navigation draws holes
+     with it); the others are guesses. ---- */
+  const HUD_W = 480, HUD_H = 170, HUD_INK = '#f4ecd6';
+  const HUD_AT = { 1: [212, 14], 2: [212, 110], 3: [214, 46], 4: [284, 48], 5: [340, 22], 6: [340, 22], 7: [340, 22], 8: [340, 22], 9: [228, 145], 10: [228, 145] };
+  const HUD_PAL = ['#f4ecd6', '#f2946b', '#f2c14e', '#9aa0a6', '#3b3b3b', '#3b2f28', '#3b3b32', '#323b3b', '#8a8f94', '#c9ccd1', '#101010', '#f2946b',
+    '#cfe3f5', '#b9f5d0', '#ffd7a8', '#ffffff'];
+  const hudCol = (i) => (i == null ? HUD_INK : i < HUD_PAL.length ? HUD_PAL[i] : null);
+  const bmpCache = new Map();
+  function bmpCanvas(b) {
+    let c = bmpCache.get(b.rgba);
+    if (c) return c;
+    const raw = atob(b.rgba), px = new Uint8ClampedArray(raw.length);
+    for (let i = 0; i < raw.length; i++) px[i] = raw.charCodeAt(i);
+    c = document.createElement('canvas'); c.width = b.w; c.height = b.h;
+    c.getContext('2d').putImageData(new ImageData(px, b.w, b.h), 0, 0);
+    if (bmpCache.size > 16) bmpCache.clear();
+    bmpCache.set(b.rgba, c);
+    return c;
+  }
+  /** Paints the terminal's scene on a canvas; returns the handles with something to show that are hidden or have no place. */
+  function paintHud(cv, sc, speed, frames) {
+    const g = cv.getContext('2d'), k = cv.width / HUD_W;
+    g.setTransform(k, 0, 0, k, 0, 0);
+    const bg = g.createLinearGradient(0, 0, 0, HUD_H); bg.addColorStop(0, '#0d1218'); bg.addColorStop(1, '#010203');
+    g.fillStyle = bg; g.fillRect(0, 0, HUD_W, HUD_H);
+    g.fillStyle = HUD_INK; g.textAlign = 'center'; g.textBaseline = 'alphabetic';            // the cluster's own: the speed, from the CAN
+    g.font = '700 64px system-ui, sans-serif'; g.fillText(String(Math.round(speed || 0)), 110, 100);
+    g.globalAlpha = 0.75; g.font = '16px system-ui, sans-serif'; g.fillText('km/h', 110, 124); g.globalAlpha = 1;
+    const hs = (sc && sc.handles) || {}, panelOn = !!(hs[1] && hs[1].visible === 1);
+    const hidden = [], isOn = (h) => hs[h].visible === 1 && (h === 1 || panelOn);       // assumption: the panel (h1) shows or hides the rest
+    const handles = Object.keys(hs).map(Number).sort((a, b) => a - b);
+    if (frames) {                                    // hidden areas dashed first; a label only where no visible area sits on the same spot
+      const spotOn = {};                             // the visible areas at each spot (h5-h8 share one)
+      handles.forEach((h) => { const at = HUD_AT[h]; if (at && hs[h].size && isOn(h)) (spotOn[at.join()] = spotOn[at.join()] || []).push('h' + h); });
+      [false, true].forEach((pass) => handles.forEach((h) => {
+        const e = hs[h], at = HUD_AT[h], on = isOn(h);
+        if (!at || !e.size || on !== pass) return;
+        g.save(); g.strokeStyle = on ? '#4aa8ff' : '#4a5565'; g.setLineDash(on ? [] : [3, 3]); g.lineWidth = 1;
+        g.strokeRect(at[0] + 0.5, at[1] + 0.5, e.size[0] - 1, e.size[1] - 1);
+        if (on || spotOn[at.join()] == null) {
+          g.fillStyle = g.strokeStyle; g.font = '9px system-ui, sans-serif'; g.textAlign = 'left';
+          g.fillText(on ? spotOn[at.join()].join(' ') : 'h' + h, at[0] + 2, at[1] + 9);
+        }
+        g.restore();
+      }));
+    }
+    handles.forEach((h) => {
+      const e = hs[h], at = HUD_AT[h];
+      if (!at || !e.size) { if (e.items.length || e.text || e.bar != null) hidden.push(IDE.t('h{h} (sem lugar)', { h })); return; }
+      const w = e.size[0], hh = e.size[1], on = isOn(h);
+      if (!on) { if (e.items.length || e.bitmaps.length || e.text) hidden.push('h' + h); return; }
+      if (h === 1) return;                                                                    // the panel holds the others; nothing of its own
+      g.save(); g.beginPath(); g.rect(at[0], at[1], w, hh); g.clip();
+      g.translate(at[0] + (e.pos ? e.pos[0] : 0), at[1] + (e.pos ? e.pos[1] : 0));
+      e.bitmaps.forEach((b) => { try { g.drawImage(bmpCanvas(b), b.x, b.y); } catch (err) { /* a picture that does not decode */ } });
+      e.items.forEach((it) => {
+        const fill = hudCol(it.fill), line = hudCol(it.line != null ? it.line : it.fill);
+        const dot = it.kind === 'poly' && !it.filled && it.pts.length && it.pts.every((p) => p[0] === it.pts[0][0] && p[1] === it.pts[0][1]);
+        if (dot) {                                   // a one-point line is a round dot as wide as the line (the factory navigation's dots)
+          if (line) { g.beginPath(); g.arc(it.pts[0][0], it.pts[0][1], Math.max(0.5, (it.width || 1) / 2), 0, 2 * Math.PI); g.fillStyle = line; g.fill(); }
+          return;
+        }
+        g.beginPath();
+        if (it.kind === 'poly') {
+          it.pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+          if (it.filled) g.closePath();
+        } else {                                                                              // angles in degrees; 0 = right, clockwise: a guess
+          const full = Math.abs(it.a1 - it.a0) >= 360;
+          if (it.filled && !full) g.moveTo(it.cx, it.cy);
+          g.arc(it.cx, it.cy, Math.max(0, it.r), it.a0 * Math.PI / 180, full ? it.a0 * Math.PI / 180 + 2 * Math.PI : it.a1 * Math.PI / 180);
+          if (it.filled) g.closePath();
+        }
+        if (it.filled) { if (fill) { g.fillStyle = fill; g.fill(); } }
+        else if (line) { g.strokeStyle = line; g.lineWidth = Math.max(1, it.width || 1); g.stroke(); }
+      });
+      if (e.text) {
+        let fs = Math.max(8, Math.floor(hh * 0.8));
+        g.font = '600 ' + fs + 'px system-ui, sans-serif';
+        while (fs > 8 && g.measureText(e.text).width > w - 2) { fs -= 1; g.font = '600 ' + fs + 'px system-ui, sans-serif'; }
+        g.fillStyle = HUD_INK; g.textBaseline = 'middle';
+        g.textAlign = h === 3 ? 'right' : h === 2 ? 'center' : 'left';
+        g.fillText(e.text, h === 3 ? w - 1 : h === 2 ? w / 2 : 1, hh / 2 + 1);
+      }
+      if (e.bar != null) { const v = Math.max(0, Math.min(255, e.bar)) / 255; g.fillStyle = HUD_INK; g.globalAlpha = 0.9; g.fillRect(0, hh * (1 - v), w, hh * v); g.globalAlpha = 1; }
+      g.restore();
+    });
+    return hidden;
+  }
+
   const WARN = {
     belt_driver: ['Cinto', 'red'], belt_passenger: ['Cinto (passageiro)', 'red'], parking_brake: ['Freio de mão', 'red'], door: ['Porta aberta', 'red'], trunk: ['Porta-malas', 'red'], hood: ['Capô', 'red'],
     coolant_hot: ['Motor quente', 'red'], coolant_cold: ['Motor frio', 'info'], fuel_low: ['Combustível', 'amber'], tire_low: ['Pneus', 'amber'], high_beam: ['Farol alto', 'blue'], low_beam: ['Farol baixo', 'green'],
@@ -81,6 +173,11 @@
     mount(host) {
       let stop = null, pillKey = '', last = null;
       const clWrap = h('div', { class: 'cl-wrap' }), hudWrap = h('div', { class: 'cl-wrap hud' });
+      const termCv = h('canvas', { width: HUD_W * 2, height: HUD_H * 2, role: 'img', 'aria-label': 'Terminal do HUD 82/00',
+        style: { width: '100%', height: 'auto', display: 'block', 'border-radius': '18px' } });
+      const termWrap = h('div', { class: 'cl-wrap hud' }, termCv);
+      const termFrames = h('input', { type: 'checkbox' }), termInfo = h('span', { class: 'muted small' });
+      let speedNow = 0, termScene = null, termOn = false, termTick = 0;
       clWrap.innerHTML = CLUSTER_SVG; hudWrap.innerHTML = HUD_SVG;
       const note = h('div', { class: 'note warn hidden' }, ic('alert', 16), h('span', { class: 'cl-note' }));
       const fsBtn = (el, label) => h('button', { class: 'btn sm', type: 'button', onclick: () => { try { el.requestFullscreen(); } catch (e) { /* sem tela cheia */ } } }, ic('expand', 14), label);
@@ -91,6 +188,11 @@
         note,
         h('div', { class: 'cl-head' }, h('b', null, 'Cluster (Kombi)'), fsBtn(clWrap, 'Tela cheia')), clWrap,
         h('div', { class: 'cl-head' }, h('b', null, 'HUD'), fsBtn(hudWrap, 'Tela cheia')), hudWrap,
+        h('div', { class: 'cl-term hidden' },                // only while the HUD terminal 0x82/0 is registered (IDEMU_HUD_DEVICES=1)
+          h('div', { class: 'cl-head' }, h('b', null, 'HUD da head unit (terminal 82/00)'),
+            h('label', { class: 'muted small' }, termFrames, ' ', 'molduras dos handles'), fsBtn(termWrap, 'Tela cheia')),
+          h('p', { class: 'help' }, 'O que a head unit manda ao terminal do HUD do cluster (FBlock 0x82/0), desenhado como o cluster faria: textos, polígonos, círculos, imagens e visibilidade. Os tamanhos dos elementos e as cores 0 e 1 são os de um cluster de F80 M3; onde cada elemento fica e as outras cores são palpites. O iDrive emulado não tem navegação: o menu de ajustes do HUD só muda propriedades (C01, C02), e só programas no guest que chamam o 82/00 desenham aqui.'),
+          termWrap, termInfo),
         h('details', { class: 'cl-det' }, huSum, huList));
       IDE.add(host, box);
       const $ = (id) => box.querySelector('#' + id);
@@ -127,6 +229,7 @@
         ['cl-tl-l', 'hud-tl-l'].forEach((id) => $(id).classList.toggle('on', tl)); ['cl-tl-r', 'hud-tl-r'].forEach((id) => $(id).classList.toggle('on', tr));
         drawPills(d.warnings || []);
         // HUD
+        speedNow = spd; if (termOn) paintHud(termCv, termScene, speedNow, termFrames.checked);
         $('hud-speed').textContent = Math.round(spd); $('hud-gear').textContent = gear;
         const g = d.gps, tu = g && g.turn, arrow = $('hud-arrow'), dist = $('hud-dist');
         if (tu) { arrow.innerHTML = arrowPath(tu.dir); dist.textContent = km(tu.dist_m); }
@@ -140,7 +243,23 @@
         try { last = await api('/api/cluster'); note.classList.add('hidden'); render(last); }
         catch (e) { note.classList.remove('hidden'); note.querySelector('.cl-note').textContent = IDE.t(e.message); }
       }
-      return { show() { stop = IDE.loop(load, 200); }, hide() { if (stop) stop(); stop = null; }, destroy() { if (stop) stop(); } };
+      const termBox = box.querySelector('.cl-term');
+      async function loadTerm() {                    // every 250 ms while the terminal is registered, every 2 s otherwise
+        if (!termOn && termTick++ % 8) return;
+        let st = null;
+        try { st = await api('/api/hud?n=1'); } catch (e) { /* not iDrive 5/6, or no environment running */ }
+        termScene = st && st.scene; termOn = !!(termScene && termScene.enabled);
+        termBox.classList.toggle('hidden', !termOn);
+        if (!termOn) return;
+        const hidden = paintHud(termCv, termScene, speedNow, termFrames.checked);
+        termInfo.textContent = IDE.t('C01 {c} · {n} handles', { c: termScene.c01 || '-', n: Object.keys(termScene.handles || {}).length }) +
+          (hidden.length ? ' · ' + IDE.t('não mostrados: {l}', { l: hidden.join(', ') }) : '');
+      }
+      termFrames.addEventListener('change', () => paintHud(termCv, termScene, speedNow, termFrames.checked));
+      let stopTerm = null;
+      return { show() { stop = IDE.loop(load, 200); termTick = 0; stopTerm = IDE.loop(loadTerm, 250); },
+        hide() { if (stop) stop(); stop = null; if (stopTerm) stopTerm(); stopTerm = null; },
+        destroy() { if (stop) stop(); if (stopTerm) stopTerm(); } };
     },
   };
 })(window.IDE);
