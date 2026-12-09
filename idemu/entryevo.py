@@ -8,7 +8,7 @@ ipcvmost) e pelo IPU virtual do IDEmu (ipu_link abaixo, que registra os quadros 
 cada partida num segundo arquivo do initramfs: o libpclhook.so (LD_PRELOAD no HmiMain3D) responde pclKeyReadData("coding/<BLOCO>") com
 esses arquivos. O desenho do HMI segue pela ponte GL (glhost) numa porta virtio-serial (docs/ENTRYEVO.md, parte "Tela")."""
 import glob, gzip, hashlib, io, json, lzma, os, re, shutil, socket, stat, struct, subprocess, sys, tarfile, threading, time
-from . import runtime, ipc, codegen, dlt
+from . import runtime, ipc, codegen, dlt, vmost, most
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.join(ROOT, 'idemu')
@@ -298,49 +298,6 @@ def run_overlay(env, brand):
     return gzip.compress(cpio(items, 90000)), (n, changed, warn)
 
 
-# ---------------------------------------------------------------- IPU virtual (lado do host do imcrelay)
-class IpuLink:
-    """Os dois sockets IMC do vmostd (controle e MOST High) chegam por guestfwd do QEMU a dois sockets unix daqui. Por enquanto só registra
-    cada quadro em logs/ipu.log (u32le 0x5D1D42B6, u32be 0x67<<24 | tamanho, u32be tipo, dados); não responde."""
-    MAGIC = 0x5D1D42B6
-    def __init__(self, run, logp):
-        self.paths = {'ctrl': os.path.join(run, 'ipu-ctrl.sock'), 'high': os.path.join(run, 'ipu-high.sock')}
-        self.log = open(logp, 'a', buffering=1); self.stop_ev = threading.Event(); self.socks = []; self.frames = 0
-    def start(self):
-        for name, p in self.paths.items():
-            try: os.unlink(p)
-            except OSError: pass
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(p); s.listen(2); self.socks.append(s)
-            threading.Thread(target=self._serve, args=(s, name), daemon=True).start()
-    def _w(self, s):
-        try: self.log.write('%.3f %s\n' % (time.time(), s))
-        except ValueError: pass
-    def _serve(self, ls, name):
-        while not self.stop_ev.is_set():
-            try: c, _ = ls.accept()
-            except OSError: return
-            self._w('%s ligado' % name); buf = b''
-            while not self.stop_ev.is_set():
-                try: d = c.recv(65536)
-                except OSError: d = b''
-                if not d: self._w('%s fechado' % name); break
-                buf += d
-                while len(buf) >= 12:
-                    mg = struct.unpack_from('<I', buf)[0]; ln, ty = struct.unpack_from('>II', buf, 4); n = ln & 0xffffff
-                    if mg != self.MAGIC: self._w('%s quadro inválido %s' % (name, buf[:16].hex())); buf = b''; break
-                    if len(buf) < 12 + n: break
-                    self.frames += 1; self._w('%s tipo %d tam %d %s' % (name, ty, n, buf[12:12 + n][:96].hex())); buf = buf[12 + n:]
-            try: c.close()
-            except OSError: pass
-    def close(self):
-        self.stop_ev.set()
-        for s in self.socks:
-            try: s.close()
-            except OSError: pass
-        try: self.log.close()
-        except OSError: pass
-
-
 class EntryEvoRuntime(runtime.Runtime):
     kind = 'entryevo'
     def __init__(self, env_dir, env):
@@ -369,7 +326,10 @@ class EntryEvoRuntime(runtime.Runtime):
             self.con.append('[idemu] codificação: %d valores do perfil, %d bytes mudados' % (info[0], info[1]))
             base = open(os.path.join(OUT, 'initrd.img'), 'rb').read(); base += b'\0' * ((4 - len(base) % 4) % 4)   # o 2º arquivo só a partir de 4 bytes
             initrd = os.path.join(self.run, 'initrd.img'); open(initrd, 'wb').write(base + ov)
-            self.ipu = IpuLink(self.run, os.path.join(self.logd, 'ipu.log')); self.ipu.start()
+            # IPU virtual: os sockets IMC do vmostd (imcrelay no guest -> guestfwd -> aqui); responde pelos FBlocks do carro (idemu/vmost.py)
+            self.ipu = vmost.VmostIpu({'ctrl': os.path.join(self.run, 'ipu-ctrl.sock'), 'high': os.path.join(self.run, 'ipu-high.sock')},
+                                      os.path.join(self.logd, 'ipu.log'))
+            self.ipu.attach_car(most.MostCar(self.ipu)); self.ipu.start()
             gsock = os.path.join(self.run, 'gl.sock'); con = os.path.join(self.run, 'con.sock'); mon = os.path.join(self.run, 'mon.sock')
             dport = ipc.free_port()                                  # log DLT do guest (dlt-daemon, porta 3490) -> logs/dlt.log
             self.dlt = dlt.DltReader(dport, os.path.join(self.logd, 'dlt.log'))
@@ -432,6 +392,7 @@ class EntryEvoRuntime(runtime.Runtime):
         log = open(os.path.join(self.logd, 'console.log'), 'wb'); tail = b''
         if self.mux is None:
             self.mux = runtime.ConsoleMux(os.path.join(self.run, 'shell.sock'), self._con_write); self.mux.start(); self._start_ssh(); self._start_sim()
+            if self.ipu is not None and self.ipu.car is not None and self.can is not None: self.ipu.car.attach_can(self.can)   # velocidade, marcha, terminal... do CAN virtual
         try:
             while not self.stop_ev.is_set():
                 d = s.recv(4096)
