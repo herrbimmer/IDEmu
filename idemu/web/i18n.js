@@ -138,7 +138,7 @@ window.IDE = window.IDE || {};
     ['EntryNav2 · Linux ARMv7 (TI Jacinto 6) · MINI e BMW 2018–2021 · lê os pacotes 002_162_001 da PSdZData', 'EntryNav2 · Linux ARMv7 (TI Jacinto 6) · MINI and BMW 2018–2021 · reads the 002_162_001 packages from PSdZData'],
     ['O boot da Entry Evo leva cerca de 1 minuto até o menu (emulação ARM sem aceleração).', 'Entry Evo takes about 1 minute to reach the menu (ARM emulation without acceleration).'],
     ['Entry Evo', 'Entry Evo'],
-    ['HMI real da MINI pela ponte GL; parte dos boots para antes do menu', 'Real MINI HMI through the GL bridge; some boots stall before the menu'],
+    ['HMI real da MINI e da BMW pela ponte GL; parte dos boots para antes do menu', 'Real MINI and BMW HMI through the GL bridge; some boots stall before the menu'],
     ['Toque pela rede, como no carro (PDUs SOME/IP na porta 30567)', 'Touch over the network, as in the car (SOME/IP PDUs on port 30567)'],
     ['Rotor, aperto, inclinação e teclas pelo controlador virtual no vMOST (CentralControlSystem e5.01)', 'Rotor, push, tilt and keys through the virtual controller on vMOST (CentralControlSystem e5.01)'],
     ['Energia, chave e terminal pelo vMOST (os do iDrive 5/6); os demais sinais ainda não', 'Power, key and terminal state over vMOST (as on iDrive 5/6); other signals not yet'],

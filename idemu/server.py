@@ -133,12 +133,13 @@ class App:
             brand = d.get('brand') or 'mini'
             if brand not in entryevo.BRAND_PKG: raise ApiError('marca da Entry Evo desconhecida (use mini, bmw ou bmwi)')
             if not catalog.packages_ok('entryevo', brand): raise ApiError('faltam pacotes da Entry Evo %s: escolha-os (ou a pasta) na etapa de arquivos' % entryevo.VERSION)
+            # padrões testados: MINI F54 com o visual id5 da MINI; BMW F48 (X1) com o iDrive 6 "light" (o pacote da BMW traz id5 e id6l)
             cd = dict({'language': 'en_GB', 'units': 'metric', 'country': 'GB', 'vin': dvin, 'year': 2018, 'month': 6, 'lci': 1, 'display': '8_8_1280x480',
-                       'hmi_version': 'id5_plus_plus', 'navi': 'ece', 'hu_variant': 'business', 'product_line': 'lu_m' if brand == 'mini' else 'lu_b', 'coding_set': 'Rueko'},
+                       'hmi_version': 'id5_plus_plus' if brand == 'mini' else 'id6_light', 'navi': 'ece', 'hu_variant': 'business', 'product_line': 'lu_m' if brand == 'mini' else 'lu_b', 'coding_set': 'Rueko'},
                       **(d.get('coding') or {}))
             cd['navi'] = codegen.navi_value(cd.get('navi'), cd.get('country'))
-            env = {'id': eid, 'name': name, 'created': datetime.datetime.now().isoformat(timespec='seconds'), 'kind': 'entryevo', 'series': d.get('series') or 'F056',
-                   'chassis': d.get('chassis') or ('F54' if brand == 'mini' else 'G20'), 'brand': 'bmw' if brand == 'bmwi' else brand, 'brand_pkg': brand,
+            env = {'id': eid, 'name': name, 'created': datetime.datetime.now().isoformat(timespec='seconds'), 'kind': 'entryevo',
+                   'series': d.get('series') or ('F056' if brand == 'mini' else 'F048'), 'chassis': d.get('chassis') or ('F54' if brand == 'mini' else 'F48'), 'brand': 'bmw' if brand == 'bmwi' else brand, 'brand_pkg': brand,
                    'model_name': d.get('model_name') or ('MINI (Entry Evo)' if brand == 'mini' else 'BMW (Entry Evo)'), 'swfl': {}, 'coding': cd,
                    'net': dict({'ssh_port': 2222, 'can_port': 29536, 'gps_port': 29537}, **(d.get('net') or {}))}
             return self._save_new(env, d.get('home'))

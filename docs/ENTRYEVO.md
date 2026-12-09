@@ -11,6 +11,9 @@ fica no menu, estável (log `visible updates = 0fps`: nada anima, então não h�
 (abaixo), **o toque, o rotor, o aperto e as teclas do controlador navegam no HMI**: tocar em "My MINI" abre a lista, BACK fecha a tela,
 o rotor muda o foco do menu principal (Media muda o tema para laranja) e o aperto abre a entrada com foco.
 
+**BMW (pacote 3bbd, F48 com `hmi_version` `id6_light`):** o mesmo caminho vale sem mudança: o menu de blocos do iDrive 6 aparece, o
+rotor anda pelos blocos, o toque no bloco Communication abre o menu dele, BACK e aperto funcionam. A marca BMW i (3bc1) não foi testada.
+
 ## Como usar
 
 ```bash
@@ -21,7 +24,7 @@ python3 -m idemu run entryevo-mini-f54
 
 Ou pela interface: geração **Entry Evo** no assistente (os pacotes vêm da PSdZData configurada, ou escolhidos na etapa de arquivos).
 `brand`: `mini` (padrão, pacote 3bbe), `bmw` (3bbd) ou `bmwi` (3bc1). A codificação do ambiente usa os campos do iDrive 5/6 (`coding`:
-`display`, `hmi_version`, `navi`, `extra`...); padrão: o perfil do MINI F54 (8,8" 1280 × 480, `id5_plus_plus`, Rueko).
+`display`, `hmi_version`, `navi`, `extra`...); padrões: MINI F54 (8,8" 1280 × 480, `id5_plus_plus`, Rueko) e BMW F48 (8,8", `id6_light`).
 
 Precisa de:
 * os pacotes SWE **002_162_001**: `swfl_00003bb8` (sistema), `3bbf` (HMI), `3bc0` (dados comuns), `3bc2` (carros) e o da marca;
@@ -184,5 +187,6 @@ num nível baixo. Um `SetLogLevel` do DLT (serviço 0x01, apid `HMI`, ctid do es
 * **Boot intermitente**: em parte dos boots (2 de 6 nas últimas medidas; também visto antes do IPU virtual) a thread principal do HMI
   para na inicialização dos aplicativos (`alive check TimeOut on proc unit 100`) e o menu não aparece; parar e iniciar de novo resolve.
 * IPU virtual: idioma, dados do carro além dos do `MostCar`, controladores "35up" (e5.03/e5.05), telefone e navegação.
-* Qualidade da imagem: sem o GLSL decompilado dos shaders (`bin/glsl`), alguns efeitos podem sair diferentes do carro.
-* Boot rápido (snapshot), editor de codificação, Windows nativo, marcas BMW/BMW i testadas (só a MINI foi vista desenhando).
+* Qualidade da imagem: sem o GLSL decompilado dos shaders (`bin/glsl`), alguns efeitos saem diferentes do carro. O mais visível é o
+  realce do item com foco: uma faixa laranja (MINI) ou branca (BMW) cobre o texto dele.
+* Boot rápido (snapshot), editor de codificação, Windows nativo, a marca BMW i.

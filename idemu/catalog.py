@@ -94,7 +94,7 @@ FEATURES = [('screen', 'Tela e interface real do HMI'), ('touch', 'Toque na tela
             ('map', 'GPS e mapa'), ('cluster', 'Cluster e HUD'), ('phone', 'Celular conectado'), ('coding', 'Editor de codificação'),
             ('ssh', 'Acesso SSH'), ('media', 'Rádio, mídia e áudio'), ('usb', 'Pen drive'), ('stable', 'Estabilidade')]
 LEVEL_NOTES = {
-    'entryevo': {'screen': ('half', 'HMI real da MINI pela ponte GL; parte dos boots para antes do menu'), 'touch': ('full', 'Toque pela rede, como no carro (PDUs SOME/IP na porta 30567)'),
+    'entryevo': {'screen': ('half', 'HMI real da MINI e da BMW pela ponte GL; parte dos boots para antes do menu'), 'touch': ('full', 'Toque pela rede, como no carro (PDUs SOME/IP na porta 30567)'),
                  'rotor': ('full', 'Rotor, aperto, inclinação e teclas pelo controlador virtual no vMOST (CentralControlSystem e5.01)'), 'can': ('half', 'Energia, chave e terminal pelo vMOST (os do iDrive 5/6); os demais sinais ainda não'),
                  'map': ('none', 'Sem GPS nem mapas'), 'cluster': ('none', 'O HMI não manda conteúdo ao painel virtual'), 'phone': ('none', 'Sem celular'), 'coding': ('half', 'A codificação do ambiente (perfil do iDrive 5/6) vai ao HMI a cada partida; sem editor'),
                  'media': ('none', 'Sem rádio nem áudio'), 'usb': ('none', 'Sem pen drive'), 'stable': ('half', 'Boot de cerca de 1 minuto em emulação ARM sem aceleração')},
