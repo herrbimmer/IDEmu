@@ -95,7 +95,7 @@
     function huName(v) { const x = ((IDE.catalog && IDE.catalog.hu_variants) || []).find((y) => y.id === (v || 'professional')); return x ? x.name : 'Navigation Professional'; }
     function bootRow(e, running) {
       const sn = e.snapshot || {};
-      if (e.kind === 'cic' || e.kind === 'mgu22') return null;          // sem estado salvo (boot rápido) no CIC e iDrive 8
+      if (e.kind === 'cic' || e.kind === 'mgu22' || e.kind === 'entryevo') return null;          // sem estado salvo (boot rápido) no CIC e iDrive 8
       const cb = h('input', { type: 'checkbox', checked: e.fast_boot !== false, disabled: running, 'aria-label': 'Fast boot', onchange: async () => { try { await post('/api/env/' + e.id + '/update', { fast_boot: cb.checked }); await IDE.refreshState(); } catch (er) { toastErr(er); } } });
       const cold = h('button', { class: 'link', type: 'button', disabled: running || !!IDE.state.running, onclick: (ev) => startEnv(e, ev.currentTarget, true) }, 'Full boot');
       const del = sn.valid ? h('button', { class: 'link', type: 'button', disabled: running, onclick: async () => { try { await post('/api/env/' + e.id + '/snapshot/delete'); await IDE.refreshState(); } catch (er) { toastErr(er); } } }, 'Delete saved state') : null;
@@ -145,7 +145,7 @@
             h('div', { class: 'env-sub' }, IDE.raw([e.chassis, IDE.brandName(e.brand), e.model_name].filter(Boolean).join(' · ')))),
           IDE.badge(bt, bk)),
         h('dl', { class: 'kv' },
-          h('div', null, h('dt', null, 'iDrive'), h('dd', null, IDE.genName(e.kind === 'cic' ? 'id4' : e.kind === 'mgu7' ? 'id7' : e.kind === 'mgu22' ? 'id8' : String(c.hmi_version || '').startsWith('id5') ? 'id5' : 'id6') + (e.kind === 'mgu7' ? ' · ' + IDE.t(e.role === 'rse' ? 'banco traseiro (RSE)' : 'tela central') : ''))),
+          h('div', null, h('dt', null, 'iDrive'), h('dd', null, IDE.genName(e.kind === 'entryevo' ? 'entryevo' : e.kind === 'cic' ? 'id4' : e.kind === 'mgu7' ? 'id7' : e.kind === 'mgu22' ? 'id8' : String(c.hmi_version || '').startsWith('id5') ? 'id5' : 'id6') + (e.kind === 'mgu7' ? ' · ' + IDE.t(e.role === 'rse' ? 'banco traseiro (RSE)' : 'tela central') : ''))),
           !e.kind ? h('div', null, h('dt', null, 'Head unit'), h('dd', null, huName(c.hu_variant))) : null,
           h('div', null, h('dt', null, 'Série'), h('dd', null, e.series || '–')),
           h('div', null, h('dt', null, 'VIN'), h('dd', { class: 'mono' }, c.vin || '–')),

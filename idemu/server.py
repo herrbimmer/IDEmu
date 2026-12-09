@@ -2,7 +2,7 @@
 import os, re, subprocess, json, time, shutil, threading, traceback, mimetypes, datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from . import catalog, builder, runtime, codegen, coding, coding7, coding8, stats, mgu, mgu7, phone, cluster, cic, vin, sysfiles, hostos
+from . import catalog, builder, runtime, codegen, coding, coding7, coding8, stats, mgu, mgu7, phone, cluster, cic, vin, sysfiles, hostos, entryevo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENVS = os.path.join(ROOT, 'environments')
@@ -46,7 +46,7 @@ class App:
         env['snapshot'] = self.snapshot_info(eid, env)
         return env
     def snapshot_info(self, eid, env):
-        if env['build']['state'] != 'ready' or env.get('kind') in ('mgu22', 'cic'): return {'valid': False, 'size': 0, 'enabled': env['fast_boot'] and not env.get('kind')}
+        if env['build']['state'] != 'ready' or env.get('kind') in ('mgu22', 'cic', 'entryevo'): return {'valid': False, 'size': 0, 'enabled': env['fast_boot'] and not env.get('kind')}
         e = dict(env); e.pop('build', None); e.pop('snapshot', None)
         try: return (mgu7.Mgu7Runtime if env.get('kind') == 'mgu7' else runtime.Runtime)(self.env_dir(eid), e).snapshot_info()
         except OSError: return {'valid': False, 'size': 0, 'enabled': env['fast_boot']}
@@ -65,6 +65,11 @@ class App:
             return {'state': 'none', 'pct': 0, 'step': '', 'error': None, 'built_at': None}
         if self.env_kind(eid) == 'cic':
             if cic.image_ready(): return {'state': 'ready', 'pct': 100, 'step': 'Pronto', 'error': None, 'built_at': datetime.datetime.fromtimestamp(os.path.getmtime(cic.OUT + '/build.json')).isoformat(timespec='seconds')}
+            return {'state': 'none', 'pct': 0, 'step': '', 'error': None, 'built_at': None}
+        if self.env_kind(eid) == 'entryevo':
+            try: br = entryevo.EntryEvoRuntime(d, json.load(open(os.path.join(d, 'env.json')))).brand
+            except (OSError, ValueError): br = 'mini'
+            if entryevo.image_ready(br): return {'state': 'ready', 'pct': 100, 'step': 'Pronto', 'error': None, 'built_at': datetime.datetime.fromtimestamp(os.path.getmtime(entryevo.img_path(br))).isoformat(timespec='seconds')}
             return {'state': 'none', 'pct': 0, 'step': '', 'error': None, 'built_at': None}
         if self.env_kind(eid) == 'mgu22':
             if mgu.image_ready(): return {'state': 'ready', 'pct': 100, 'step': 'Pronto', 'error': None, 'built_at': datetime.datetime.fromtimestamp(os.path.getmtime(mgu.OUT + '/base.cpio')).isoformat(timespec='seconds')}
@@ -123,6 +128,20 @@ class App:
             if lang not in cic.LANGUAGES and lang not in cic.LANGUAGE_FALLBACK: lang = 'en_GB'
             env = {'id': eid, 'name': name, 'created': datetime.datetime.now().isoformat(timespec='seconds'), 'kind': 'cic', 'series': 'E90', 'chassis': 'CIC', 'brand': 'bmw',
                    'model_name': d.get('model_name') or 'BMW CIC High', 'swfl': {}, 'coding': {'language': lang, 'units': 'metric', 'country': 'DE', 'vin': dvin, 'display': '1280x480', 'hmi_version': 'id4', 'navi': ''}, 'net': {}}
+            return self._save_new(env, d.get('home'))
+        if d.get('kind') == 'entryevo':
+            brand = d.get('brand') or 'mini'
+            if brand not in entryevo.BRAND_PKG: raise ApiError('marca da Entry Evo desconhecida (use mini, bmw ou bmwi)')
+            if not catalog.packages_ok('entryevo', brand): raise ApiError('faltam pacotes da Entry Evo %s: escolha-os (ou a pasta) na etapa de arquivos' % entryevo.VERSION)
+            # padrões testados: MINI F54 com o visual id5 da MINI; BMW F48 (X1) com o iDrive 6 "light" (o pacote da BMW traz id5 e id6l)
+            cd = dict({'language': 'en_GB', 'units': 'metric', 'country': 'GB', 'vin': dvin, 'year': 2018, 'month': 6, 'lci': 1, 'display': '8_8_1280x480',
+                       'hmi_version': 'id5_plus_plus' if brand == 'mini' else 'id6_light', 'navi': 'ece', 'hu_variant': 'business', 'product_line': 'lu_m' if brand == 'mini' else 'lu_b', 'coding_set': 'Rueko'},
+                      **(d.get('coding') or {}))
+            cd['navi'] = codegen.navi_value(cd.get('navi'), cd.get('country'))
+            env = {'id': eid, 'name': name, 'created': datetime.datetime.now().isoformat(timespec='seconds'), 'kind': 'entryevo',
+                   'series': d.get('series') or ('F056' if brand == 'mini' else 'F048'), 'chassis': d.get('chassis') or ('F54' if brand == 'mini' else 'F48'), 'brand': 'bmw' if brand == 'bmwi' else brand, 'brand_pkg': brand,
+                   'model_name': d.get('model_name') or ('MINI (Entry Evo)' if brand == 'mini' else 'BMW (Entry Evo)'), 'swfl': {}, 'coding': cd,
+                   'net': dict({'ssh_port': 2222, 'can_port': 29536, 'gps_port': 29537}, **(d.get('net') or {}))}
             return self._save_new(env, d.get('home'))
         if d.get('kind') == 'mgu22':
             if not catalog.packages_ok('mgu22'): raise ApiError('faltam arquivos do iDrive 8: escolha-os (ou a pasta) na etapa de arquivos')
@@ -196,7 +215,7 @@ class App:
         if (self.flashes.get(eid) or {}).get('state') == 'running': raise ApiError('aguarde a gravação da codificação terminar')
         k = env.get('kind')
         if k:                                          # CIC, iDrive 7 e 8: a imagem é compartilhada entre os ambientes da geração
-            if (k == 'mgu22' and mgu.image_ready()) or (k == 'mgu7' and mgu7.image_ready()) or (k == 'cic' and cic.image_ready()):
+            if (k == 'mgu22' and mgu.image_ready()) or (k == 'mgu7' and mgu7.image_ready()) or (k == 'cic' and cic.image_ready()) or (k == 'entryevo' and entryevo.image_ready(env.get('brand_pkg') or 'mini')):
                 self.builds.pop(eid, None); return
             for oid, ob in self.builds.items():
                 if oid != eid and ob.get('state') == 'building' and self.env_kind(oid) == k: raise ApiError('outro ambiente já está montando a imagem desta geração; aguarde')
@@ -209,6 +228,8 @@ class App:
                 if env.get('kind') == 'mgu7': mgu7.build(catalog.effective_psdz('mgu7'), log=log, progress=prog)
                 elif env.get('kind') == 'mgu22': mgu.build(catalog.effective_psdz('mgu22'), log=log, progress=prog)
                 elif env.get('kind') == 'cic': cic.build(catalog.effective_psdz('cic'), log=log, progress=prog)
+                elif env.get('kind') == 'entryevo':
+                    br = env.get('brand_pkg') or 'mini'; entryevo.build(catalog.effective_psdz('entryevo', br), br, log=log, progress=prog)
                 else: builder.build(env, self.env_dir(eid), log=log, progress=prog)
                 b['state'] = 'ready'; b['pct'] = 100; b['step'] = 'Pronto'
                 b['built_at'] = datetime.datetime.now().isoformat(timespec='seconds')
@@ -284,7 +305,7 @@ class App:
         if not k and self._shim_stale(eid):              # IDEmu atualizado: refaz o shim (correções do guest, como a entrada do rotor) antes de subir
             try: self._rebuild_shim(eid, env); print('shim de %s refeito (bibliotecas do guest mais novas)' % eid)
             except Exception as e: print('aviso: shim de %s não foi refeito (%s); usando o anterior' % (eid, e))
-        self.rt = cic.CicRuntime(self.env_dir(eid), env) if k == 'cic' else mgu.MguRuntime(self.env_dir(eid), env) if k == 'mgu22' else mgu7.Mgu7Runtime(self.env_dir(eid), env) if k == 'mgu7' else runtime.Runtime(self.env_dir(eid), env)
+        self.rt = entryevo.EntryEvoRuntime(self.env_dir(eid), env) if k == 'entryevo' else cic.CicRuntime(self.env_dir(eid), env) if k == 'cic' else mgu.MguRuntime(self.env_dir(eid), env) if k == 'mgu22' else mgu7.Mgu7Runtime(self.env_dir(eid), env) if k == 'mgu7' else runtime.Runtime(self.env_dir(eid), env)
         self.last_id = eid
         try: self.rt.start(cold=cold)
         except Exception as e: raise ApiError(str(e), 500)
@@ -292,6 +313,7 @@ class App:
     def coding_info(self, eid):
         env = self.load_env(eid)
         if env.get('kind') == 'cic': raise ApiError('a edição de codificação ainda não existe para o CIC')
+        if env.get('kind') == 'entryevo': raise ApiError('a edição de codificação ainda não existe para a Entry Evo (a codificação do ambiente vale a cada partida)')
         try: d = coding7.describe(env, self.env_dir(eid)) if env.get('kind') == 'mgu7' else coding8.describe(env, self.env_dir(eid)) if env.get('kind') == 'mgu22' else coding.describe(env, self.env_dir(eid))
         except Exception as e: raise ApiError('não foi possível ler os parâmetros de codificação: %s' % e, 500)
         d['running'] = bool(self.rt and self.rt.id == eid and self.rt.state in ('booting', 'running'))
@@ -305,7 +327,7 @@ class App:
     def _flash(self, eid, changes=None, note='', reset=False, restore=None):
         """Grava a codificação: backup -> aplica -> regenera shim.img -> reinicia a head unit (se estiver ligada) -> confere que o HMI leu a tabela nova."""
         env = self.load_env(eid); env.pop('build', None); env.pop('snapshot', None)
-        if env.get('kind') == 'cic': raise ApiError('a gravação de codificação ainda não existe para o CIC')
+        if env.get('kind') in ('cic', 'entryevo'): raise ApiError('a gravação de codificação ainda não existe para esta geração')
         if env.get('kind') in ('mgu7', 'mgu22'): return self.flash7(eid, env, changes, note, reset, restore)
         if self.build_info(eid)['state'] != 'ready': raise ApiError('compile o ambiente antes de gravar a codificação')
         if (self.flashes.get(eid) or {}).get('state') == 'running': raise ApiError('já existe uma gravação em andamento')
@@ -414,7 +436,7 @@ class App:
         try: dec = vin.decode(v, wait=True)
         except ValueError as e: raise ApiError(str(e))
         sug = dec['env']; notes = list(dec.get('notes') or [])
-        gen_env = {'cic': 'id4', 'mgu7': 'id7', 'mgu22': 'id8'}.get(env.get('kind')) or ('id5' if (env['coding'].get('hmi_version') or '').startswith('id5') else 'id6')
+        gen_env = {'cic': 'id4', 'mgu7': 'id7', 'mgu22': 'id8', 'entryevo': 'entryevo'}.get(env.get('kind')) or ('id5' if (env['coding'].get('hmi_version') or '').startswith('id5') else 'id6')
         upd = {'coding': {'vin': dec['vin']}}
         if not env.get('kind'):
             same_family = sug.get('generation') in ('id5', 'id6')
@@ -575,18 +597,18 @@ class H(BaseHTTPRequestHandler):
             if kind == 'files': return {'paths': [x for x in (r or '').split('\n') if x.strip()]}
             return {'path': r}
         if path == 'packages' and m == 'GET':
-            if q.get('kind') not in ('cic', 'mgu7', 'mgu22'): raise ApiError('geração desconhecida')
+            if q.get('kind') not in ('cic', 'mgu7', 'mgu22', 'entryevo'): raise ApiError('geração desconhecida')
             return catalog.package_status(q['kind'])
         if path == 'packages/pick' and m == 'POST':
             kind = d.get('kind')
-            if kind not in ('cic', 'mgu7', 'mgu22'): raise ApiError('geração desconhecida')
+            if kind not in ('cic', 'mgu7', 'mgu22', 'entryevo'): raise ApiError('geração desconhecida')
             res = []
             for f in d.get('paths') or []:
                 ok, msg = catalog.stage_file(f, kind); res.append({'path': f, 'ok': ok, 'message': msg})
             return dict(catalog.package_status(kind), results=res)
         if path == 'packages/scan' and m == 'POST':
             kind = d.get('kind')
-            if kind not in ('cic', 'mgu7', 'mgu22'): raise ApiError('geração desconhecida')
+            if kind not in ('cic', 'mgu7', 'mgu22', 'entryevo'): raise ApiError('geração desconhecida')
             root = os.path.abspath(os.path.expanduser(d.get('path') or ''))
             if os.path.isfile(root): root = os.path.dirname(root)
             if not os.path.isdir(root): raise ApiError('pasta inexistente', 404)
@@ -741,7 +763,7 @@ class H(BaseHTTPRequestHandler):
             eid = q.get('env') or (rt.id if rt else None) or getattr(A, 'last_id', None)       # sem nada rodando: o último ambiente iniciado nesta sessão
             if not eid: return {'lines': []}
             envd = A.env_dir(eid)
-            f = os.path.join(envd, 'logs', {'console': 'console.log', 'qemu': 'qemu.log', 'renderer': 'renderer.log', 'v850': 'v850.log'}.get(name, 'x'))
+            f = os.path.join(envd, 'logs', {'console': 'console.log', 'qemu': 'qemu.log', 'renderer': 'renderer.log', 'v850': 'v850.log', 'ipu': 'ipu.log', 'dlt': 'dlt.log'}.get(name, 'x'))
             if name == 'build':
                 b = A.builds.get(eid) or next(iter(A.builds.values()), None)
                 return {'lines': b['log'][-tail:] if b else []}

@@ -1,5 +1,8 @@
 # CIC, iDrive 5, 7 e 8: o que foi testado (2026-11-07)
 
+> **Entry Evo / EntryNav2** (Linux ARMv7, 2026-12-09): geração `entryevo`, ver [ENTRYEVO.md](ENTRYEVO.md). O compositor (`src/entryevo/wlstub.c`)
+> e a ponte GL dela partem das do iDrive 7 e da NBT Evo descritas aqui.
+
 Pacotes: `~/Downloads/System files`, cópias da PSdZData. Nenhum deles é alterado.
 
 | Geração | Pacotes | Plataforma | Resultado |

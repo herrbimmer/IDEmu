@@ -1,0 +1,15 @@
+# IDEmu: shell de root no console serial (ttyAMA0) no lugar do login; o IDEmu o expõe no SSH e na aba de logs
+[Unit]
+Description=IDEmu shell no console serial
+After=systemd-user-sessions.service
+Conflicts=serial-getty@ttyAMA0.service
+[Service]
+ExecStart=-/bin/bash -l
+Environment=TERM=vt102 HOME=/home/root
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/ttyAMA0
+TTYReset=yes
+Restart=always
+[Install]
+WantedBy=multi-user.target

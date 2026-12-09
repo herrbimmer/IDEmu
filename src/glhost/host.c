@@ -101,6 +101,7 @@ static void present(void){
 }
 static void do_bindbuffer(u32 t,GLuint id){ if(t==GL_ARRAY_BUFFER) cur_arr=id; else if(t==GL_ELEMENT_ARRAY_BUFFER) cur_elem=id; glBindBuffer(t,id); }
 #define GLTEX(t) ((t)==0x8D65?GL_TEXTURE_2D:(t))   /* GL_TEXTURE_EXTERNAL_OES (textura de superficie redirecionada) e uma textura comum aqui */
+#define TEXT(t) GLTEX(t)    /* nome usado pelo gen_host.inc (src/shim/gen.py) */
 static void do_texparam(u32 t,u32 pn,int v){ if(pn==0x84FE||pn==0x84FF) return; glTexParameteri(GLTEX(t),pn,v); }
 static u32 mapfmt(u32 f){ switch(f){ case 0x81A5:case 0x8D48:case 0x81A6: return GL_DEPTH24_STENCIL8_EXT; case 0x8056:case 0x8057: return GL_RGBA8; case 0x8D62: return GL_RGB8; } return f; }
 static void rb_storage(u32 t,u32 f,u32 w,u32 h){ GLint cur; glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT,&cur); u32 nf=mapfmt(f); if(cur<65536) rb_ds[cur]=(nf==GL_DEPTH24_STENCIL8_EXT); glRenderbufferStorageEXT(t,nf,w,h); }

@@ -3,7 +3,7 @@
    IDE.pkgPanel(kind, {onChange(status)}) -> elemento (com .status e .reload()); IDE.filesSetup() -> painel completo com a escolha da geração. */
 (function (IDE) {
   const { h, ic, api, post, toast, toastErr } = IDE;
-  const KINDS = [['cic', 'CIC'], ['mgu7', 'iDrive 7'], ['mgu22', 'iDrive 8']];
+  const KINDS = [['cic', 'CIC'], ['entryevo', 'Entry Evo'], ['mgu7', 'iDrive 7'], ['mgu22', 'iDrive 8']];
 
   async function pickNative(kind, prompt, start) {
     if (window.idemuNative) { try { return { native: true, r: await window.idemuNative.pick(kind, prompt, start) }; } catch (e) { /* cai no seletor do servidor */ } }

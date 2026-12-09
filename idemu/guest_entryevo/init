@@ -1,0 +1,16 @@
+#!/bin/busybox sh
+# initramfs da Entry Evo no IDEmu (idemu/entryevo.py build_kernel): o busybox e a libc da própria head unit, os módulos virtio do kernel
+# armmp. Monta a raiz (ext2 em /dev/vda), copia para ela os arquivos desta partida (/idemu: codificação, variáveis do ambiente, vindos
+# do segundo arquivo do initramfs) e passa ao systemd da head unit.
+B=/bin/busybox
+$B mkdir -p /proc /sys /dev /newroot
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev
+for m in /mod/*.ko; do $B insmod $m 2>/dev/null || echo "idemu: insmod $m falhou"; done
+i=0; while [ ! -b /dev/vda ] && [ $i -lt 100 ]; do $B usleep 50000; i=$((i+1)); done
+$B mount -t ext4 /dev/vda /newroot || { echo "idemu: a raiz não montou"; exec $B sh; }
+if [ -d /idemu ]; then $B cp -a /idemu/. /newroot/ && echo "idemu: arquivos desta partida na raiz"; fi
+t=$($B sed -n 's/.*idemu\.date=\([0-9.:-]*\).*/\1/p' /proc/cmdline)            # hora do Mac (UTC), AAAA.MM.DD-hh:mm:ss
+[ -n "$t" ] && $B date -u -s "$t" >/dev/null 2>&1
+$B umount /proc /sys; $B mount --move /dev /newroot/dev
+echo "idemu-entryevo: raiz montada, iniciando o systemd"
+exec $B switch_root /newroot /lib/systemd/systemd

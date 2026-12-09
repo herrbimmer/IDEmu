@@ -9,6 +9,7 @@ from . import server
 USAGE = """IDEmu - emulador de head unit BMW iDrive 6 (NBT Evo)
   python3 -m idemu gui [--port N] [--no-browser]   abre a interface gráfica
   python3 -m idemu list                            lista ambientes
+  python3 -m idemu create '<json>'                 cria um ambiente (ex.: '{"kind": "entryevo", "brand": "mini", "name": "Entry Evo MINI"}')
   python3 -m idemu build <id>                      compila o ambiente a partir dos SWFL
   python3 -m idemu run <id>                        inicia o ambiente (Ctrl+C encerra)
   python3 -m idemu ssh <id>                        abre o shell da head unit (ambiente em execução via 'gui' ou 'run')
@@ -26,6 +27,8 @@ def main(argv):
     if cmd == 'list':
         for e in A.list_envs(): print('%-20s %-6s %-5s %s' % (e['id'], e['chassis'], e['brand'], e['build']['state']))
         return 0
+    if cmd == 'create':
+        e = A.create(json.loads(argv[1])); print(e['id']); return 0
     if cmd == 'build':
         A.start_build(argv[1])
         import time
