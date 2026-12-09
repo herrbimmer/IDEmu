@@ -1,0 +1,11 @@
+# IDEmu: compositor Wayland mínimo (src/entryevo/wlstub.c) no lugar do Weston do carro; cria wayland-0 e o /tmp/winston.pid que o
+# winston.service espera
+[Unit]
+Description=IDEmu Wayland compositor
+Before=winston.service
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/system/0
+ExecStart=/usr/local/bin/idemu-wl.sh
+[Install]
+WantedBy=platform.target

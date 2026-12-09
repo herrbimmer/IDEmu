@@ -1,0 +1,7 @@
+[Unit]
+Description=IDEmu status no console
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/idemu-diag.sh
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,114 @@
+# Entry Evo / EntryNav2 — estado em 2026-12-09
+
+A Entry Evo (EntryNav2, "Alpine EntryEvo Sample Distro 1.5.1") é a head unit de entrada da BMW e da MINI de 2018 a 2021: TI Jacinto 6
+(Cortex-A15 + PowerVR SGX544), Linux 3.12, Ubuntu EGLIBC 2.15 (ARMv7 hard-float), systemd 206, e um IPU (o outro núcleo do Jacinto) que fala
+MOST com o carro e chega ao Linux por "vMOST". O IDEmu a roda como a geração **`entryevo`**: mesmo HMI da família ID5
+(`EntryEvo_ID5_2111_Release ID5_2111-540-2142A`), mesma tabela de codificação da NBT Evo, desenho pela mesma ponte GL (glhost).
+
+**Resultado (MINI, 002_162_001):** o ambiente é criado e compilado pelo IDEmu, sobe em ~20 s até o HMI, a codificação do ambiente chega ao
+HMI, e o **menu principal da MINI aparece na tela do IDEmu cerca de 60 s depois da partida** (1280 × 480, sem aceleração: QEMU TCG). O HMI
+fica no menu, estável (log `visible updates = 0fps`: nada anima, então não há quadros novos). Ainda não há entrada (toque/controlador).
+
+## Como usar
+
+```bash
+python3 -m idemu create '{"kind": "entryevo", "brand": "mini", "name": "EntryEvo MINI F54"}'
+python3 -m idemu build entryevo-mini-f54
+python3 -m idemu run entryevo-mini-f54
+```
+
+Ou pela interface: geração **Entry Evo** no assistente (os pacotes vêm da PSdZData configurada, ou escolhidos na etapa de arquivos).
+`brand`: `mini` (padrão, pacote 3bbe), `bmw` (3bbd) ou `bmwi` (3bc1). A codificação do ambiente usa os campos do iDrive 5/6 (`coding`:
+`display`, `hmi_version`, `navi`, `extra`...); padrão: o perfil do MINI F54 (8,8" 1280 × 480, `id5_plus_plus`, Rueko).
+
+Precisa de:
+* os pacotes SWE **002_162_001**: `swfl_00003bb8` (sistema), `3bbf` (HMI), `3bc0` (dados comuns), `3bc2` (carros) e o da marca;
+* o kernel **Debian bookworm `linux-image-6.1.0-50-armmp_6.1.176-1_armhf.deb`** (sha256 `ddd1d8dd…e982a`) em `entryevo/kernel/` (ou
+  `IDEMU_ENTRYEVO_KERNEL=<.deb>`). Nada dele vai ao repositório; outro `linux-image-*-armmp` com os mesmos módulos também serve;
+* `qemu-system-arm` (Homebrew) e o `bin/glhost` (`src/glhost/build.sh`).
+
+A imagem (`entryevo/root-<marca>.img`, ext2 de 2 GB, `vmlinuz`, `initrd.img`) é compartilhada pelos ambientes da mesma marca, como no
+iDrive 7. A compilação leva ~1 minuto.
+
+## Como funciona
+
+* **Imagem** (`idemu/entryevo.py` `build`): `idemu/apn.py` extrai o arquivo APN de cada pacote (`python3 -I`, só leitura: registro de
+  montagem tipo 0x21, tamanho do destino de links em +6, pontos de montagem trocados pelo arquivo/link de mesmo nome), os ajustes do
+  emulador são aplicados (abaixo) e `tools/mgu/mkext2.py` grava a ext2. O initramfs é montado aqui: o `busybox` e a libc da própria head unit,
+  os módulos virtio/ext4/bridge/8021q/dummy do .deb e o roteiro `idemu/guest_entryevo/init`.
+* **Máquina**: QEMU `virt`, `cortex-a15`, 2 núcleos, 1 GB, raiz em virtio-blk (`snapshot=on`: nada é gravado na imagem), rede de usuário,
+  console serial ligado ao IDEmu (shell de root no lugar do login: SSH e aba de logs), duas portas virtio-serial: `idemu.gl` (ponte GL) e
+  `idemu.input` (entrada).
+* **Cada partida** ganha um segundo arquivo no initramfs (`run_overlay`): os 17 blocos de codificação, `CSM4/OperationMode`, `/etc/idemu/env`
+  e os arquivos do IDEmu para o guest (`idemu/guest_entryevo`: roteiros, unidades, bibliotecas). O `init` os copia para a raiz antes do
+  systemd; mudar um deles não exige recompilar a imagem.
+* **Ajustes nas unidades do firmware** (`apply_overlay`): `ipcvmost` → `imcrelay`; `vmostd` com `ExecStartPost=-` (o bootwart-daemon não
+  existe); `net-init` → `idemu-netinit.sh`; `HmiMain3D` → `idemu-hmi.sh`; `serial-getty@ttyAMA0` mascarado. Unidades novas: `idemu-net`,
+  `idemu-wl`, `idemu-dlt`, `idemu-shell`, `idemu-diag`.
+
+### IPU e vMOST
+
+O `ipcvmost` mapeia os registradores do IPU por `/dev/mem` (no QEMU: "external abort on non-linefetch"). O `imcrelay`
+(`src/entryevo/imcrelay.c`, estático, chamadas de sistema diretas) serve os dois sockets IMC do `vmostd` (`/var/run/IMC_Vmost_socket` e
+`..._high`) e os liga por TCP a 10.0.2.100:5701/5702, que o QEMU encaminha (guestfwd) ao **IPU virtual** do IDEmu (`IpuLink`), que por
+enquanto só registra os quadros em `logs/ipu.log` (`u32le 0x5D1D42B6`, `u32be 0x67<<24 | tamanho`, `u32be tipo`, dados; tipo 4 = registro
+de FBlock, 7 = sombra, 2 = mensagem MOST). Sem respostas, o HMI registra `VMOSTConfigurationStatus VMOSTNOK` / `SVC_BusNotOk` e segue.
+
+### Codificação
+
+O `libhmicoding` da Entry Evo é gerado do mesmo CAFD do HMI da NBT Evo (`HU_NBT_EVO_00001ef6_006_055_001`): as 3827 entradas da sua tabela
+`CODING_FEATURE` são as do dicionário do IDEmu (`idemu/data/coding_dict.json.z`), então o `codegen` vale sem mudança. O HMI lê cada bloco
+com `pclKeyReadData(0, "coding/<BLOCO>")`: HMI 0x3000, EXBOX, AUDIO_TUNER_TRAFFIC, TELEFON_TELEMATIK_ONLINE, SYSTEM_EINSTELLUNGEN,
+DISPLAY_PIP_CONFIG, NAVIGATION, LANGUAGE, FES, EFFICIENT_DYNAMICS, SARAH, TOUCH_COMMAND, HUD, KOMBI (0x300d), TL_ID, CAF_ID, SIGNATURE, e
+`CSM4/OperationMode` (1 byte). A base é o conjunto padrão do próprio firmware (`/opt/hmi/data/ro/Rueko/`; também há `BIS` e `RSE_HIGH`,
+campo `coding.coding_set`), com o perfil do ambiente por cima (`entryevo.coding_blocks`). O `libpclhook.so` (`src/entryevo/pclhook.c`,
+LD_PRELOAD) responde essas chaves com os arquivos de `/opt/idemu/pcl/0/` e registra as leituras em `/tmp/pclhook.log`. O log do HMI confirma:
+`read CarSharing CSM4 operation mode 0`, `CCodingChangeChecker::hasCodingFilesChanged(): 1`.
+
+### O que o HMI esperava (em ordem)
+
+1. **Codificação** na persistência: sem ela o HMI fica em `ASSERTION FAILED ... pclKeyReadData failed for CSM4/OperationMode` (resolvido acima).
+2. **Compositor Wayland**: o `winston.service` do firmware é um "dummy" que só espera `/tmp/winston.pid` e `wayland-0`. O `idemu-wl`
+   (`src/entryevo/wlstub.c`, porte do `src/mgu/wlstub.c` do iDrive 7) cria os dois e responde ao protocolo: `wl_compositor`, `wl_output`,
+   `wl_seat`, `wl_shell` (o HMI da Entry Evo o usa), `ivi_application`, `ivi_controller`. Dois detalhes do ilmControl 1.2.0: o evento
+   `ivi_controller.screen` tem de trazer o id do **wl_output do próprio cliente** (senão "Failed to allocate memory for screen_context") e
+   `ivi_controller.surface(id)` tem de ir a **todas** as conexões com ivi_controller (o ilmControl usa outra conexão que a do
+   `ivi_application`; sem isso, "failed to get surface context 0x0").
+3. **D-Bus de sessão**: o firmware só põe `DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/session_bus_socket` no ambiente dos shells
+   (`/etc/profile.d/dbus-session.sh`); sem ele o HMI parava 75 s em `CSvcCommonAPINode::init: load runtime DBus` e o watchdog do systemd
+   o matava. O `idemu-hmi.sh` o define.
+4. **SOME/IP-SD**: a pilha SOME/IP do HMI (`StackApplication.cpp:269`) espera `/tmp/sd_standby` do `sd-daemon`, que exige a rede interna do
+   carro (ponte `vbr0` com as VLANs 73/77/80, `vbr0.73` = 160.48.199.119/25). O `net-init.sh` do firmware a monta sobre o Ethernet real e o
+   ICEC; o `idemu-netinit.sh` monta a mesma ponte com uma porta `dummy` (portadora no ar). Com isso o HMI segue até `mainProcess.run()`,
+   carrega os widgets (`/opt/hmi/data/ro/mini/id5/widget`...) e desenha o menu.
+
+### Tela (ponte GL)
+
+O HmiMain3D usa só o GLES2 que o codificador da NBT Evo já cobre (`src/shim/gles.c`), 11 funções EGL e `wl_egl_window_create/destroy`.
+`src/entryevo/build.sh` gera `libGLESv2.so.2` (gles.c + `bridge.c` + `egl.c`) e `libEGL.so.1` / `libpvr_wlegl.so` (só a exigem); o
+`idemu-hmi.sh` as põe em LD_PRELOAD (os sonames ficam resolvidos por elas, antes das do PowerVR). O `bridge.c` manda o mesmo fluxo de
+operações (`glops.h`) pela porta virtio-serial `idemu.gl`, que o QEMU liga ao socket do glhost: pedido `[u32 tamanho][ops]`, resposta
+`[u32 tamanho][dados]`; o glhost responde a todo pedido, então cada envio espera a resposta. Os shaders são binários SGX como os da NBT Evo
+(o glhost os reconstrói pela tabela de símbolos, `shgen.c`). O `eglSwapBuffers` manda `OP_SWAP` com o tamanho da janela; o glhost grava o
+quadro em `frame.rgb`, que a interface mostra.
+
+Detalhe do ABI: no armhf os argumentos `float` vão em registradores VFP. O `src/shim/gen.py` agora gera os stubs com `GLF`/`FB()` (float no
+hard-float, u32 no soft-float da NBT Evo, sem mudança lá).
+
+### Logs
+
+* `logs/console.log`: console serial (systemd, marcos `IDEMU-HMI start`, `idemu-netinit`, o estado do `idemu-diag` a 45 s e 120 s).
+* `logs/dlt.log`: o **log DLT** de todos os processos (HMI, vMOST, SomeIP...). O `dlt.service` do firmware só sobe quando o diagnóstico
+  ativa o log (`dlt.path`) e aponta para um `/etc/dlt_variant.conf` que não existe; o `idemu-dlt` sobe o `dlt-daemon` do firmware com a
+  configuração do IDEmu (nível dos contextos = `IDEMU_ENTRYEVO_DLT`, padrão 4 = info) e o IDEmu lê a porta 3490 do guest (encaminhada pelo
+  QEMU) com `idemu/dlt.py`. Com `IDEMU_DLT_GUEST=1` o texto também fica em `/var/log/idemu-dlt.txt` no guest.
+* `logs/ipu.log` (quadros IMC do vMOST), `logs/renderer.log` (glhost), `logs/qemu.log`; no guest, `/var/log/idemu-hmi.log` e
+  `/var/log/idemu-wl.log`.
+
+## O que falta
+
+* **Entrada**: o HMI não liga `wl_seat` (o toque e o controlador da Entry Evo vêm pelo IPU/MOST e pelo socket do `TouchDataClient`, porta
+  30567); a porta `idemu.input` e o `touch/key` do runtime estão prontos no lado do compositor, mas não chegam ao HMI.
+* **IPU virtual**: responder ao vMOST (configuração OK, FBlocks do carro, controlador ZBE, idioma, energia).
+* Qualidade da imagem: sem o GLSL decompilado dos shaders (`bin/glsl`), alguns efeitos podem sair diferentes do carro.
+* Boot rápido (snapshot), editor de codificação, Windows nativo, marcas BMW/BMW i testadas (só a MINI foi vista desenhando).

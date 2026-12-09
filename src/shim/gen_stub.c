@@ -1,9 +1,16 @@
-void glBlendColor(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glBlendColor,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
+#ifdef __ARM_PCS_VFP
+#define GLF float
+static inline u32 FB(float x){ union{float f;u32 u;}c; c.f=x; return c.u; }
+#else
+#define GLF u32
+#define FB(x) (x)
+#endif
+void glBlendColor(GLF a0,GLF a1,GLF a2,GLF a3){ u32*p; LOCK(); p=br_begin(OP_glBlendColor,4); p[0]=FB(a0); p[1]=FB(a1); p[2]=FB(a2); p[3]=FB(a3); UNLOCK(); }
 void glBlendEquationSeparate(u32 a0,u32 a1){ u32*p; LOCK(); p=br_begin(OP_glBlendEquationSeparate,2); p[0]=a0; p[1]=a1; UNLOCK(); }
 void glBlendFuncSeparate(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glBlendFuncSeparate,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
 void glClear(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glClear,1); p[0]=a0; UNLOCK(); }
-void glClearColor(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glClearColor,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
-void glClearDepthf(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glClearDepthf,1); p[0]=a0; UNLOCK(); }
+void glClearColor(GLF a0,GLF a1,GLF a2,GLF a3){ u32*p; LOCK(); p=br_begin(OP_glClearColor,4); p[0]=FB(a0); p[1]=FB(a1); p[2]=FB(a2); p[3]=FB(a3); UNLOCK(); }
+void glClearDepthf(GLF a0){ u32*p; LOCK(); p=br_begin(OP_glClearDepthf,1); p[0]=FB(a0); UNLOCK(); }
 void glClearStencil(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glClearStencil,1); p[0]=a0; UNLOCK(); }
 void glColorMask(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glColorMask,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
 void glCullFace(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glCullFace,1); p[0]=a0; UNLOCK(); }
@@ -12,17 +19,17 @@ void glDepthMask(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glDepthMask,1); p[0]=a0; 
 void glDisable(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glDisable,1); p[0]=a0; UNLOCK(); }
 void glEnable(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glEnable,1); p[0]=a0; UNLOCK(); }
 void glFrontFace(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glFrontFace,1); p[0]=a0; UNLOCK(); }
-void glLineWidth(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glLineWidth,1); p[0]=a0; UNLOCK(); }
-void glPolygonOffset(u32 a0,u32 a1){ u32*p; LOCK(); p=br_begin(OP_glPolygonOffset,2); p[0]=a0; p[1]=a1; UNLOCK(); }
-void glSampleCoverage(u32 a0,u32 a1){ u32*p; LOCK(); p=br_begin(OP_glSampleCoverage,2); p[0]=a0; p[1]=a1; UNLOCK(); }
+void glLineWidth(GLF a0){ u32*p; LOCK(); p=br_begin(OP_glLineWidth,1); p[0]=FB(a0); UNLOCK(); }
+void glPolygonOffset(GLF a0,GLF a1){ u32*p; LOCK(); p=br_begin(OP_glPolygonOffset,2); p[0]=FB(a0); p[1]=FB(a1); UNLOCK(); }
+void glSampleCoverage(GLF a0,u32 a1){ u32*p; LOCK(); p=br_begin(OP_glSampleCoverage,2); p[0]=FB(a0); p[1]=a1; UNLOCK(); }
 void glScissor(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glScissor,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
 void glViewport(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glViewport,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
 void glStencilFuncSeparate(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glStencilFuncSeparate,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
 void glStencilMaskSeparate(u32 a0,u32 a1){ u32*p; LOCK(); p=br_begin(OP_glStencilMaskSeparate,2); p[0]=a0; p[1]=a1; UNLOCK(); }
 void glStencilOpSeparate(u32 a0,u32 a1,u32 a2,u32 a3){ u32*p; LOCK(); p=br_begin(OP_glStencilOpSeparate,4); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; UNLOCK(); }
-void glVertexAttrib4f(u32 a0,u32 a1,u32 a2,u32 a3,u32 a4){ u32*p; LOCK(); p=br_begin(OP_glVertexAttrib4f,5); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; p[4]=a4; UNLOCK(); }
+void glVertexAttrib4f(u32 a0,GLF a1,GLF a2,GLF a3,GLF a4){ u32*p; LOCK(); p=br_begin(OP_glVertexAttrib4f,5); p[0]=a0; p[1]=FB(a1); p[2]=FB(a2); p[3]=FB(a3); p[4]=FB(a4); UNLOCK(); }
 void glTexParameteri(u32 a0,u32 a1,u32 a2){ u32*p; LOCK(); p=br_begin(OP_glTexParameteri,3); p[0]=a0; p[1]=a1; p[2]=a2; UNLOCK(); }
-void glTexParameterf(u32 a0,u32 a1,u32 a2){ u32*p; LOCK(); p=br_begin(OP_glTexParameterf,3); p[0]=a0; p[1]=a1; p[2]=a2; UNLOCK(); }
+void glTexParameterf(u32 a0,u32 a1,GLF a2){ u32*p; LOCK(); p=br_begin(OP_glTexParameterf,3); p[0]=a0; p[1]=a1; p[2]=FB(a2); UNLOCK(); }
 void glCopyTexSubImage2D(u32 a0,u32 a1,u32 a2,u32 a3,u32 a4,u32 a5,u32 a6,u32 a7){ u32*p; LOCK(); p=br_begin(OP_glCopyTexSubImage2D,8); p[0]=a0; p[1]=a1; p[2]=a2; p[3]=a3; p[4]=a4; p[5]=a5; p[6]=a6; p[7]=a7; UNLOCK(); }
 void glGenerateMipmap(u32 a0){ u32*p; LOCK(); p=br_begin(OP_glGenerateMipmap,1); p[0]=a0; UNLOCK(); }
 void glAttachShader(u32 a0,u32 a1){ u32*p; LOCK(); p=br_begin(OP_glAttachShader,2); p[0]=a0; p[1]=a1; UNLOCK(); }

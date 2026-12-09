@@ -43,11 +43,13 @@ with open('glops.h','w') as f:
     for i,n in enumerate(ops,1): f.write('  %s = %d,\n'%(n if n.startswith('OP_') else 'OP_'+n,i))
     f.write('};\n')
 with open('gen_stub.c','w') as f:
+    # floats: no ABI soft (QNX, armv7 eabi) chegam em registradores inteiros (u32); no hard-float (Linux armhf da Entry Evo) em s0..s15
+    f.write('#ifdef __ARM_PCS_VFP\n#define GLF float\nstatic inline u32 FB(float x){ union{float f;u32 u;}c; c.f=x; return c.u; }\n#else\n#define GLF u32\n#define FB(x) (x)\n#endif\n')
     for n,sig in SIMPLE:
         if n in NOSTUB: continue
-        args=','.join('u32 a%d'%i for i in range(len(sig)))
+        args=','.join(('GLF a%d' if sig[i]=='f' else 'u32 a%d')%i for i in range(len(sig)))
         f.write('void %s(%s){ u32*p; LOCK(); p=br_begin(OP_%s,%d);'%(n,args or 'void',n,len(sig)))
-        for i in range(len(sig)): f.write(' p[%d]=a%d;'%(i,i))
+        for i in range(len(sig)): f.write((' p[%d]=FB(a%d);' if sig[i]=='f' else ' p[%d]=a%d;')%(i,i))
         f.write(' UNLOCK(); }\n')
     f.write('typedef struct{const char*n;void*p;}fent;\nconst fent gl_funcs[]={\n')
     for n,_ in SIMPLE: f.write(' {"%s",(void*)%s},\n'%(n,n))

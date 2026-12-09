@@ -4,6 +4,7 @@
 # Images and caches built from firmware (CIC, iDrive 7 and 8) and the extracted coding dictionaries.
 /cic/
 /mgu7/
+/entryevo/
 /mgu22/
 # Compiled binaries: custom QEMU builds (GPL), glhost renderers and the decompiled shader dump. Rebuild with tools/qemu/build.sh and src/*/build.sh.
 /bin/

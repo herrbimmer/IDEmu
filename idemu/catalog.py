@@ -94,6 +94,10 @@ FEATURES = [('screen', 'Tela e interface real do HMI'), ('touch', 'Toque na tela
             ('map', 'GPS e mapa'), ('cluster', 'Cluster e HUD'), ('phone', 'Celular conectado'), ('coding', 'Editor de codificação'),
             ('ssh', 'Acesso SSH'), ('media', 'Rádio, mídia e áudio'), ('usb', 'Pen drive'), ('stable', 'Estabilidade')]
 LEVEL_NOTES = {
+    'entryevo': {'screen': ('half', 'O HMI real desenha o menu principal (MINI) pela ponte GL; sem entrada a tela não muda'), 'touch': ('none', 'Sem entrada ligada ao HMI'),
+                 'rotor': ('none', 'O controlador chega pelo vMOST e ainda não é emulado'), 'can': ('none', 'Sem sinais do carro no vMOST'), 'map': ('none', 'Sem GPS nem mapas'),
+                 'cluster': ('none', 'O IPU virtual só registra os quadros IMC do vMOST'), 'phone': ('none', 'Sem celular'), 'coding': ('half', 'A codificação do ambiente (perfil do iDrive 5/6) vai ao HMI a cada partida; sem editor'),
+                 'media': ('none', 'Sem rádio nem áudio'), 'usb': ('none', 'Sem pen drive'), 'stable': ('half', 'Boot de cerca de 1 minuto em emulação ARM sem aceleração')},
     'id6': {'can': ('half', 'Velocidade, marcha, terminal, estado dos pneus, autonomia e computador de viagem chegam ao HMI; as pressões dos pneus ainda não aparecem'), 'cluster': ('half', 'Painel virtual pelo CAN e pelo GPS; o HMI não manda conteúdo a ele'),
             'media': ('none', 'Sem rádio nem fonte de áudio'), 'usb': ('none', 'Sem controlador USB virtual'),
             'phone': ('full', 'Tela, toque, botões e GPS pelo celular (Wi-Fi); com PHONE_TYPE=internal_phone na codificação o HMI mostra Telefone, Bluetooth e Dispositivos móveis, mas nenhum celular pareia (sem rádio Bluetooth nem USB)')},
@@ -127,6 +131,7 @@ GENERATIONS = [
     {'id': 'id5', 'name': 'iDrive 5', 'sub': 'NBT / NBT Evo · usa os mesmos arquivos do iDrive 6', 'hmi_version': 'id5', 'supported': True},
     {'id': 'id4', 'name': 'CIC', 'sub': 'CIC High · Harman "BMW L6" · SH-4A + QNX 6.3 · lê os pacotes 3a6 e 417 da PSdZData', 'hmi_version': 'id4', 'supported': True, 'direct': 'cic'},
     {'id': 'id7', 'name': 'iDrive 7', 'sub': 'MGU · Linux x86 · tela central ou do banco traseiro (RSE) · lê os arquivos direto da PSdZData', 'hmi_version': 'id7', 'supported': True, 'direct': 'mgu7'},
+    {'id': 'entryevo', 'name': 'Entry Evo', 'sub': 'EntryNav2 · Linux ARMv7 (TI Jacinto 6) · MINI e BMW 2018–2021 · lê os pacotes 002_162_001 da PSdZData', 'hmi_version': 'entryevo', 'supported': True, 'direct': 'entryevo'},
     {'id': 'id8', 'name': 'iDrive 8', 'sub': 'MGU22 · Linux ARM64 · BMW i7 G70 · lê os arquivos direto da PSdZData', 'hmi_version': 'id8', 'supported': True, 'direct': 'mgu22'},
 ]
 for _g in GENERATIONS: _g['level'] = level_of(_g['id'])
@@ -199,9 +204,12 @@ STAGE = os.path.join(ROOT_DIR, 'packages')
 MGU22_VER = '007_034_003'
 SWFL_RX = re.compile(r'^swfl_([0-9a-fA-F]{8})\.bin\.(\d{3}_\d{3}_\d{3})$')
 
-def required_packages(kind):
+def required_packages(kind, brand='mini'):
     # [{id, version, label, help, role}] dos pacotes que a geração precisa
     from . import cic, mgu7
+    if kind == 'entryevo':
+        from . import entryevo
+        return entryevo.required_packages(brand)
     if kind == 'cic':
         lab = {'000003a6': ('Sistema do CIC (aplicativos e HMI)', 'os'), '00000417': ('Dados do CIC (mapas, vozes e recursos)', 'data')}
         return [{'id': i, 'version': cic.VERSION, 'label': lab[i][0], 'role': lab[i][1], 'help': 'Pacote do CIC'} for i in cic.PKGS]
@@ -223,11 +231,11 @@ def _search_dirs(kind, psdz):
     if kind == 'cic': dirs.append(os.path.expanduser('~/Downloads/System files/ID4'))
     return dirs
 
-def package_status(kind, psdz=None):
+def package_status(kind, psdz=None, brand='mini'):
     # estado de cada pacote exigido: encontrado (onde) ou faltando; ok = todos encontrados
     if psdz is None: psdz = load_settings().get('psdz_path')
     items = []
-    for r in required_packages(kind):
+    for r in required_packages(kind, brand):
         name = 'swfl_%s.bin.%s' % (r['id'], r['version']); it = dict(r, file=name, found=False, path=None, size=0, source=None, other=[])
         for d in _search_dirs(kind, psdz):
             f = os.path.join(d, name)
@@ -239,7 +247,7 @@ def package_status(kind, psdz=None):
         items.append(it)
     return {'kind': kind, 'ok': bool(items) and all(i['found'] for i in items), 'items': items, 'have': sum(1 for i in items if i['found']), 'total': len(items)}
 
-def packages_ok(kind): return package_status(kind)['ok']
+def packages_ok(kind, brand='mini'): return package_status(kind, brand=brand)['ok']
 
 def stage_file(path, kind):
     # liga um arquivo escolhido no estágio; devolve (ok, mensagem). O nome precisa ser o de um pacote exigido
@@ -248,6 +256,9 @@ def stage_file(path, kind):
     if not os.path.isfile(path): return False, 'arquivo inexistente'
     if not m: return False, 'o nome do arquivo precisa ser swfl_<id>.bin.<versão>'
     want = {r['id']: r['version'] for r in required_packages(kind)}
+    if kind == 'entryevo':
+        from . import entryevo
+        want.update({i: entryevo.VERSION for i in entryevo.BRAND_PKG.values()})
     sid = m.group(1).lower()
     if sid not in want: return False, 'este arquivo não é usado por esta versão do iDrive'
     if m.group(2) != want[sid]: return False, 'versão %s: o IDEmu precisa da %s' % (m.group(2), want[sid])
@@ -259,10 +270,10 @@ def stage_file(path, kind):
     except OSError as e: return False, 'não consegui gravar o link: %s' % e
     return True, 'ok'
 
-def effective_psdz(kind):
+def effective_psdz(kind, brand='mini'):
     # pasta no formato PSdZData que os montadores leem: a PSdZData salva se tem tudo, senão o estágio (links)
     psdz = load_settings().get('psdz_path')
-    st = package_status(kind, psdz)
+    st = package_status(kind, psdz, brand)
     if psdz and all(os.path.exists(os.path.join(psdz, 'swe', 'swfl', i['file'])) for i in st['items']): return psdz
     d = os.path.join(STAGE, 'swe', 'swfl'); os.makedirs(d, exist_ok=True)
     for i in st['items']:

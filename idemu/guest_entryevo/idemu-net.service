@@ -1,0 +1,9 @@
+[Unit]
+Description=IDEmu network
+DefaultDependencies=no
+Before=ipcvmost.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/idemu-net.sh
+[Install]
+WantedBy=platform.target

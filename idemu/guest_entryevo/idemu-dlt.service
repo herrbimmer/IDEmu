@@ -1,0 +1,9 @@
+# IDEmu: log DLT legível (dlt-daemon + dlt-receive em texto), antes do HMI
+[Unit]
+Description=IDEmu DLT log
+Before=HmiMain3D.service
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/idemu-dlt.sh
+[Install]
+WantedBy=platform.target
