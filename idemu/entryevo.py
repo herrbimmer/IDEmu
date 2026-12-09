@@ -245,6 +245,9 @@ def build(psdz, brand='mini', log=print, progress=lambda p, s: None):
 
 
 # ---------------------------------------------------------------- codificação de cada partida
+ENTRY_TOUCH = {'CID_TOUCH': 1, 'CID_HMI_TOUCH': 1, 'CID_HMI_ACTIVATION_VIA_TOUCH': 1}
+
+
 def coding_blocks(env, brand, variant='Rueko'):
     """{chave: bytes} dos 17 blocos: o conjunto padrão do firmware (variant) com o perfil do ambiente (codegen) por cima.
     O libhmicoding da Entry Evo é gerado do mesmo CAFD do HMI da NBT Evo (HU_NBT_EVO_00001ef6_006_055_001): as 3827 entradas da sua
@@ -258,7 +261,13 @@ def coding_blocks(env, brand, variant='Rueko'):
         data = bytearray(open(p, 'rb').read()) if p and os.path.isfile(p) else bytearray()
         if len(data) < size.get(blk, 1): data += bytes(size.get(blk, 1) - len(data))
         blocks[blk] = data
-    tab, n, warn = codegen.build_table(codegen.profile_for(env)); changed = 0
+    prof = codegen.profile_for(env)
+    # O perfil do iDrive 5/6 zera CID_TOUCH (lá o shim entrega o toque direto ao HMI). Na Entry Evo o toque chega como no carro, pelo
+    # CTouchDataClient (UDP 30567), que só o aceita com a tela de toque codificada: sem isso, "enableTouchDevice(screen, false)".
+    if (env.get('coding') or {}).get('touch', True):
+        for k, v in ENTRY_TOUCH.items():
+            if k not in ((env.get('coding') or {}).get('extra') or {}): prof[k] = v
+    tab, n, warn = codegen.build_table(prof); changed = 0
     for i in range(0, len(tab), 6):
         blk, byte, mask, val = struct.unpack_from('<HHBB', tab, i)
         b = blocks.get(blk)

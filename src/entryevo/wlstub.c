@@ -130,14 +130,37 @@ static void key_send(int code, int down) {                                      
     q = a; put(&q, g_serial++); put(&q, now_ms()); put(&q, code); put(&q, down ? 1 : 0); send_ev(c, c->kbd_id, 3, a, q - a);
   }
 }
+// ---- toque da tela (CID) da Entry Evo: o HMI não liga wl_seat; o CTouchDataClient dele escuta UDP 0.0.0.0:30567 e lê PDUs SOME/IP
+// (CTouchDataClient::processSocketStream/readAutosarData): cabeçalho de 16 bytes [id da mensagem][tamanho = 8 + carga][pedido]
+// [protocolo, interface, tipo, retorno], tudo big-endian; a tela de toque é a mensagem 0xB0048002 com 96 bytes de carga
+// (sm_iTouchScreenDataSize). decodeTouchScreenPduData lê palavras de 32 bits: a 3ª (byte 1) e a 5ª (byte 3) em 0; a 9ª traz o número
+// de dedos (bits 16..20) e o X do 1º dedo (bits 0..15); a 11ª o Y (16..31), Z (8..15), tipo (6..7), estado (4..5: 1 toca, 2 move,
+// 3 solta) e o id (0..3). O CTouchData sai com origem 1 (tela do CID) e o byte "send" em 0 (docs/TOQUE.md).
+extern int sendto(int, const void *, size_t, int, const void *, u32);
+static int g_tfd = -1;
+static void touch_pdu(int x, int y, int state) {
+  u8 b[16 + 96]; memset(b, 0, sizeof b);
+  u32 w[4] = { 0xB0048002u, 8 + 96, 0x00010001u, 0x01010200u };
+  for (int i = 0; i < 4; i++) { b[i * 4] = w[i] >> 24; b[i * 4 + 1] = w[i] >> 16; b[i * 4 + 2] = w[i] >> 8; b[i * 4 + 3] = w[i]; }
+  u32 w9 = (1u << 16) | (x & 0xffff), w11 = ((u32)y << 16) | (0x40u << 8) | ((u32)(state & 3) << 4);
+  u8 *p = b + 16;
+  p[36] = w9 >> 24; p[37] = w9 >> 16; p[38] = w9 >> 8; p[39] = w9;
+  p[44] = w11 >> 24; p[45] = w11 >> 16; p[46] = w11 >> 8; p[47] = w11;
+  if (g_tfd < 0) g_tfd = socket(2, 2, 0);                                         // AF_INET, SOCK_DGRAM
+  struct { unsigned short fam, port; u32 addr; u8 z[8]; } sa; memset(&sa, 0, sizeof sa);
+  sa.fam = 2; sa.port = (30567 >> 8) | ((30567 & 255) << 8); sa.addr = 0x0100007f;  // 127.0.0.1:30567
+  if (g_tfd >= 0) sendto(g_tfd, b, sizeof b, 0, &sa, sizeof sa);
+  { static int n; if (n++ < 40) fprintf(stderr, "[wl] toque %d %d estado %d\n", x, y, state); }
+}
 static void input_line(char *l) {
   char *e; int x, y;
   if (l[0] == 'k') { char *e; int code = (int)strtol(l + 1, &e, 10); int v = (int)strtol(e, 0, 10); key_send(code, v); return; }
-  if (l[0] == 'u') { if (g_down) { g_down = 0; ptr_button(0); } return; }
+  if (l[0] == 'u') { if (g_down) { g_down = 0; ptr_button(0); touch_pdu(g_px, g_py, 3); } return; }
   if (l[0] != 'd' && l[0] != 'm') return;
   x = (int)strtol(l + 1, &e, 10); y = (int)strtol(e, 0, 10); g_px = x < 0 ? 0 : x >= W ? W - 1 : x; g_py = y < 0 ? 0 : y >= H ? H - 1 : y;
   ptr_motion();
-  if (l[0] == 'd' && !g_down) { g_down = 1; ptr_button(1); }
+  if (l[0] == 'd' && !g_down) { g_down = 1; ptr_button(1); touch_pdu(g_px, g_py, 1); }
+  else if (l[0] == 'm' && g_down) touch_pdu(g_px, g_py, 2);
 }
 static int input_open(void) {
   const char *dev = getenv("IDEMU_INPUT"); if (!dev) dev = "/dev/virtio-ports/idemu.input";

@@ -45,6 +45,20 @@ class CodingTest(unittest.TestCase):
         self.assertGreater(len(blocks['KOMBI']), 0)
 
 
+    def test_touch_coded_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = entryevo.OUT; entryevo.OUT = tmp
+            try:
+                env = {'id': 'e', 'chassis': 'F54', 'coding': {'display': '8_8_1280x480'}}
+                on = entryevo.coding_blocks(env, 'mini')[0]
+                env['coding']['touch'] = False
+                off = entryevo.coding_blocks(env, 'mini')[0]
+            finally:
+                entryevo.OUT = old
+        self.assertNotEqual(on['DISPLAY_PIP_CONFIG'], off['DISPLAY_PIP_CONFIG'])     # CID_TOUCH (bloco 0x3005)
+        self.assertNotEqual(on['TOUCH_COMMAND'], off['TOUCH_COMMAND'])               # CID_HMI_TOUCH (bloco 0x300b)
+
+
 class GuestTest(unittest.TestCase):
     def test_guest_file_layout(self):
         files = {rel: mode for rel, mode, _ in entryevo.guest_files()}

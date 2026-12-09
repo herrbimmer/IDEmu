@@ -7,7 +7,8 @@ MOST com o carro e chega ao Linux por "vMOST". O IDEmu a roda como a geração *
 
 **Resultado (MINI, 002_162_001):** o ambiente é criado e compilado pelo IDEmu, sobe em ~20 s até o HMI, a codificação do ambiente chega ao
 HMI, e o **menu principal da MINI aparece na tela do IDEmu cerca de 60 s depois da partida** (1280 × 480, sem aceleração: QEMU TCG). O HMI
-fica no menu, estável (log `visible updates = 0fps`: nada anima, então não há quadros novos). Ainda não há entrada (toque/controlador).
+fica no menu, estável (log `visible updates = 0fps`: nada anima, então não há quadros novos). O toque chega ao HMI (abaixo), mas a tela só
+mudará com o estado de energia do carro pelo MOST; o rotor também depende do MOST.
 
 ## Como usar
 
@@ -105,10 +106,41 @@ hard-float, u32 no soft-float da NBT Evo, sem mudança lá).
 * `logs/ipu.log` (quadros IMC do vMOST), `logs/renderer.log` (glhost), `logs/qemu.log`; no guest, `/var/log/idemu-hmi.log` e
   `/var/log/idemu-wl.log`.
 
+### Toque (2026-12-09, parte 2)
+
+O HMI da Entry Evo não importa `wl_seat` (o caminho do iDrive 7, `wl_pointer`, não existe nesta versão). No carro o toque da tela chega
+pela rede: o `CTouchDataClient` escuta **UDP 0.0.0.0:30567** e lê PDUs SOME/IP (`processSocketStream` → `readAutosarData` →
+`readTouchScreenPduData` → `decodeTouchScreenPduData`):
+
+* cabeçalho de 16 bytes, big-endian (`readUInt32` do `libhmibase` monta os bytes em ordem de rede): id da mensagem, tamanho (8 + carga),
+  id do pedido, versão do protocolo, da interface, tipo, código de retorno;
+* tela de toque = mensagem **0xB0048002**, carga de **96 bytes** (`sm_iTouchScreenDataSize`; outros: touchpad 12, freespace 8/9/3, ids
+  0xB5098001.., 0xB50A8003, 0xB5308001..5);
+* a carga é lida em palavras de 32 bits: a 4ª com o byte 1 em 0 e a 6ª com o byte 3 em 0 (senão é outro caso); a 10ª traz o número de dedos
+  (bits 16..20) e o X do 1º dedo (bits 0..15); a 12ª o Y (16..31), Z (8..15), tipo (6..7), estado (4..5: 1 toca, 2 move, 3 solta) e o id
+  (0..3). O `CTouchData` sai com origem 1 (tela do CID) e o byte "send" (+0x10) em 0, o mesmo que a NBT Evo exige (`docs/TOQUE.md`).
+
+O caminho no IDEmu: clique na interface → `EntryEvoRuntime.touch` → porta virtio-serial `idemu.input` (`d X Y` / `m X Y` / `u`) →
+`idemu-wl` (`touch_pdu` em `src/entryevo/wlstub.c`) → UDP 127.0.0.1:30567. Coordenadas em pixels da tela (1280 × 480).
+
+O cliente só aceita a origem 1 com a tela de toque codificada. O perfil do iDrive 5/6 zera `CID_TOUCH` (lá o shim entrega o toque direto);
+na Entry Evo `CID_TOUCH`, `CID_HMI_TOUCH` e `CID_HMI_ACTIVATION_VIA_TOUCH` ficam em 1 (`entryevo.ENTRY_TOUCH`; `coding.touch: false` ou
+`coding.extra` mudam). Com isso o log do HMI mostra `TCID:true`, `enableTouchDevice(screen, true)` e cada evento:
+`Touch data: src=1, fingers=1 ... eventId=1, X=372, Y=266`, e o evento passa por `isTouchDeviceEnabled` até os ouvintes.
+
+**Por que a tela ainda não muda com o toque:** sem o estado de energia do carro (vem pelo MOST) o HMI fica em `ePowerMode=0,
+bKeyInCar=0 => bMenuEnabled=0` e `powermode 'phonenachlauf user on' or 'user off' -> disable menu`: os itens do menu estão desligados.
+
+### Controlador (rotor)
+
+Também vem pelo MOST: o HMI serve o FBlock **CCS** (`creating and registering CCS fblock`, `CDevCCS35up`) e o giro chega como
+`CHmiCCSController::onCCSRotaryEncoder` / `CDevCCS35up::onRotaryEncoderState`, mensagens que o controlador (ZBE) manda ao FBlock pelo
+barramento. O `idemu-wl` ainda converte as teclas do IDEmu em `wl_keyboard`, mas este HMI não o liga. O rotor e o estado de energia
+dependem do mesmo passo: o IPU virtual responder ao `vmostd` (configuração da rede OK, depois as mensagens MOST para os FBlocks do HMI).
+
 ## O que falta
 
-* **Entrada**: o HMI não liga `wl_seat` (o toque e o controlador da Entry Evo vêm pelo IPU/MOST e pelo socket do `TouchDataClient`, porta
-  30567); a porta `idemu.input` e o `touch/key` do runtime estão prontos no lado do compositor, mas não chegam ao HMI.
-* **IPU virtual**: responder ao vMOST (configuração OK, FBlocks do carro, controlador ZBE, idioma, energia).
+* **IPU virtual**: responder ao vMOST (configuração OK; estado de energia/terminal para liberar os menus; rotor e teclas do ZBE pelo
+  FBlock CCS; idioma, FBlocks do carro). É o que falta para o toque mudar a tela e para o rotor.
 * Qualidade da imagem: sem o GLSL decompilado dos shaders (`bin/glsl`), alguns efeitos podem sair diferentes do carro.
 * Boot rápido (snapshot), editor de codificação, Windows nativo, marcas BMW/BMW i testadas (só a MINI foi vista desenhando).
