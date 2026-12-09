@@ -42,7 +42,9 @@ class VmostIpu(object):
     # FBlocks do carro anunciados no registro central (NetworkMaster 0x02, função 0xA01): sem eles os proxies do HMI não assinam nada.
     # SystemFunctionPowerMode d1.02 (estado de energia, marcador de sincronia com a chave), Vehicle 05.00 (terminal, marcha...), Kombi e0.01.
     # Monitor 6f.01 (o CID, "CHAMP2"): sem ele o CHmiDisplayService fica com m_bMonitorHardwareOn = 0 e mostra a tela preta.
-    CAR = ((0xD1, 0x02), (0x05, 0x00), (0xE0, 0x01), (0x6F, 0x01))
+    # CentralControlSystem e5.01 (ZGW_01): o controlador iDrive (rotor, aperto, inclinação e teclas), ver Zbe abaixo.
+    # CCSVirtualFBlock e5.0F (do gateway): o estado do controlador (CccsState), que o torna "vivo" para o HMI.
+    CAR = ((0xD1, 0x02), (0x05, 0x00), (0xE0, 0x01), (0x6F, 0x01), (0xE5, 0x01), (0xE5, 0x0F))
 
     def __init__(self, run_paths, logp, car=None):
         self.paths = run_paths
@@ -58,9 +60,11 @@ class VmostIpu(object):
         # Monitor.MonitorStatusFront (0x100, CPxyMonitor::CMonitorStatusFront::onIncomingMessage): Pos u16, StatusDisplay, PositionMonitor,
         # Screenformat, TypeMonitor, Resolution, StatusPicture, ColorResolution, StatusMonitorReady, SyncError (1 byte cada).
         # StatusPicture = 2 é o que o CHmiDisplayService::onPxyMonitorStatusFront entende como monitor ligado (m_bMonitorHardwareOn).
-        self.props = {(0xD1, 0x02, 0x432): b'\x01', (0x6F, 0x01, 0x100): bytes((0, 0, 1, 0, 1, 0, 0, 2, 0, 1, 0))}
+        self.props = {(0xD1, 0x02, 0x432): b'\x01', (0x6F, 0x01, 0x100): bytes((0, 0, 1, 0, 1, 0, 0, 2, 0, 1, 0)),
+                      (0xE5, 0x0F, 0xC06): bytes((1, 0x1d, 1, 6))}       # CccsState: controlador 01 vivo (estado 6), ver Zbe
         self.car = car
         self.counts = {}
+        self.zbe = Zbe(self)
 
     # ---------- E/S ----------
     def start(self):
@@ -170,6 +174,7 @@ class VmostIpu(object):
         return b''.join(struct.pack('>HBB', self.DEVICE, fb, inst) for fb, inst in sorted(devs))
 
     def on_most(self, m, name):
+        if (m.fblock, m.inst) == Zbe.FB and self.zbe.on_most(m): return
         if m.fblock == 0x02 and m.func == 0xA01 and m.op == OP_GET:                                      # NetworkMaster.CentralRegistry
             self.send_most(Msg(self.NODE, 0x02, m.inst, 0xA01, OP_STATUS, self.registry()), name); return
         if (m.fblock, m.inst) in self.local: return
@@ -209,3 +214,66 @@ class VmostIpu(object):
     def link(self): return self
 
     def log(self, s): self.w(s)
+
+
+class Zbe(object):
+    """Controlador iDrive virtual: o FBlock MOST CentralControlSystem (0xE5, instância 1 = ZGW_01), como o VirtualZBE do CIC (idemu/cic.py), com
+    os layouts do HMI ID5 (CPxyCentralControlSystem::Cccs*::onIncomingMessage no libhmil6services). Cada mensagem começa por dois Eccs,
+    remetente e destinatário: 01 = o controlador (o "drivingZbe" do HMI), 1D = a head unit (o RotaryEncoderConfig.Set do HMI vem como 1D 01):
+      0xC10 RotaryEncoder        01 1D cnt pos_hi pos_lo 1E 00 (posição absoluta u16; o HMI anda pela diferença). O decodificador pula o
+                                 campo de estouro nesta versão: com 8 bytes o HMI acusa SVC_NumberOutOfRange (E5.01.C10, offset 7)
+      0xC20 PushButton           01 1D cnt estado dir campo bits (campo 0x1E + bits 1 = aperto; 0x1D + dir 1/2/4/8 = inclinação cima/direita/
+                                 baixo/esquerda; campo 0 + bits = teclas 1 MENU, 2 BACK, 4 OPTION, 8 RADIO, 16 CD/MEDIA, 32 NAV, 64 TEL)
+      0xC30 RotaryEncoderConfig  01 1D nn 00 (confirma o Set do HMI com o mesmo contador). O Set é 1D 01 nn opções u16 detentes u16 início
+                                 sensor (1D 01 nn 00 0000 7FFF 1E): o rotor recomeça na posição de início; abaixo dela o HMI só reconfigura
+                                 (log "[CCS] (ePU, h, #d, s, o)") e não anda
+    O HMI só usa o controlador "vivo": CCSVirtualFBlock (e5.0F, do gateway) CccsState = 01 1D cnt 06 (remetente = drivingZbe, estado 6;
+    CHmiCCSController::onCCSState). cnt é o contador de mensagens do controlador (o HMI ignora repetição)."""
+    FB = (0xE5, 0x01)
+    KEYS = {1: (0, 0, 1), 2: (0, 0, 2), 3: (0, 0, 4), 4: (0, 0, 16), 5: (0, 0, 8), 6: (0, 0, 64), 7: (0, 0, 32), 8: (0x1e, 0, 1),
+            9: (0x1d, 1, 0), 10: (0x1d, 4, 0), 11: (0x1d, 8, 0), 12: (0x1d, 2, 0)}
+
+    def __init__(self, ipu):
+        self.ipu = ipu; self.cnt = 0; self.pos = 0x1000; self.lock = threading.Lock(); self.listener = None; self.configured = False
+
+    def _next(self):
+        self.cnt = (self.cnt + 1) & 0xff
+        if self.cnt == 0xff: self.cnt = 0
+        return self.cnt
+
+    def _tel(self, func, data):
+        if self.listener is None: return False
+        return self.ipu.send_most(Msg(self.listener, self.FB[0], self.FB[1], func, OP_STATUS, bytes(data)))
+
+    def _rotary(self):
+        return self._tel(0xC10, [1, 0x1d, self._next(), self.pos >> 8, self.pos & 0xff, 0x1e, 0])
+
+    def on_most(self, m):
+        if m.func == 1 and m.op in (OP_SET, OP_SETGET) and len(m.data) >= 5 and m.data[0] == 1:
+            self.listener = struct.unpack_from('>H', m.data, 1)[0]
+            funcs = [struct.unpack_from('>H', m.data, i)[0] for i in range(3, len(m.data) - 1, 2)]
+            self.ipu.send_most(Msg(self.listener, self.FB[0], self.FB[1], 1, OP_STATUS, m.data))
+            if 0xC10 in funcs:                                     # o 1º Status do rotor faz o HMI mandar o RotaryEncoderConfig.Set
+                with self.lock: self._rotary()
+            return True
+        if m.func == 0xC30 and m.op in (OP_SET, OP_SETGET) and len(m.data) >= 3:
+            with self.lock:
+                if len(m.data) >= 8: self.pos = struct.unpack_from('>H', m.data, 6)[0]        # posição de início pedida pelo HMI
+                self._tel(0xC30, [1, 0x1d, m.data[2], 0]); self._rotary()
+            if not self.configured: self.ipu.w('controlador iDrive configurado pelo HMI')
+            self.configured = True
+            return True
+        return False
+
+    def rotate(self, delta):
+        with self.lock:
+            for _ in range(min(abs(int(delta)), 20)):
+                self.pos = (self.pos + (1 if delta > 0 else -1)) & 0xffff
+                self._rotary()
+
+    def key(self, code, down):
+        k = self.KEYS.get(code)
+        if not k: return False
+        field, direction, bits = k
+        with self.lock:
+            return self._tel(0xC20, [1, 0x1d, self._next(), 1 if down else 0, direction if down else 0, field, bits])

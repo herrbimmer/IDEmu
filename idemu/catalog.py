@@ -94,9 +94,9 @@ FEATURES = [('screen', 'Tela e interface real do HMI'), ('touch', 'Toque na tela
             ('map', 'GPS e mapa'), ('cluster', 'Cluster e HUD'), ('phone', 'Celular conectado'), ('coding', 'Editor de codificação'),
             ('ssh', 'Acesso SSH'), ('media', 'Rádio, mídia e áudio'), ('usb', 'Pen drive'), ('stable', 'Estabilidade')]
 LEVEL_NOTES = {
-    'entryevo': {'screen': ('half', 'O HMI real desenha o menu principal (MINI) pela ponte GL; sem entrada a tela não muda'), 'touch': ('none', 'Sem entrada ligada ao HMI'),
-                 'rotor': ('none', 'O controlador chega pelo vMOST e ainda não é emulado'), 'can': ('none', 'Sem sinais do carro no vMOST'), 'map': ('none', 'Sem GPS nem mapas'),
-                 'cluster': ('none', 'O IPU virtual só registra os quadros IMC do vMOST'), 'phone': ('none', 'Sem celular'), 'coding': ('half', 'A codificação do ambiente (perfil do iDrive 5/6) vai ao HMI a cada partida; sem editor'),
+    'entryevo': {'screen': ('half', 'HMI real da MINI pela ponte GL; parte dos boots para antes do menu'), 'touch': ('full', 'Toque pela rede, como no carro (PDUs SOME/IP na porta 30567)'),
+                 'rotor': ('full', 'Rotor, aperto, inclinação e teclas pelo controlador virtual no vMOST (CentralControlSystem e5.01)'), 'can': ('half', 'Energia, chave e terminal pelo vMOST (os do iDrive 5/6); os demais sinais ainda não'),
+                 'map': ('none', 'Sem GPS nem mapas'), 'cluster': ('none', 'O HMI não manda conteúdo ao painel virtual'), 'phone': ('none', 'Sem celular'), 'coding': ('half', 'A codificação do ambiente (perfil do iDrive 5/6) vai ao HMI a cada partida; sem editor'),
                  'media': ('none', 'Sem rádio nem áudio'), 'usb': ('none', 'Sem pen drive'), 'stable': ('half', 'Boot de cerca de 1 minuto em emulação ARM sem aceleração')},
     'id6': {'can': ('half', 'Velocidade, marcha, terminal, estado dos pneus, autonomia e computador de viagem chegam ao HMI; as pressões dos pneus ainda não aparecem'), 'cluster': ('half', 'Painel virtual pelo CAN e pelo GPS; o HMI não manda conteúdo a ele'),
             'media': ('none', 'Sem rádio nem fonte de áudio'), 'usb': ('none', 'Sem controlador USB virtual'),

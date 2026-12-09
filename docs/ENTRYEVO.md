@@ -7,8 +7,9 @@ MOST com o carro e chega ao Linux por "vMOST". O IDEmu a roda como a geração *
 
 **Resultado (MINI, 002_162_001):** o ambiente é criado e compilado pelo IDEmu, sobe em ~20 s até o HMI, a codificação do ambiente chega ao
 HMI, e o **menu principal da MINI aparece na tela do IDEmu cerca de 60 s depois da partida** (1280 × 480, sem aceleração: QEMU TCG). O HMI
-fica no menu, estável (log `visible updates = 0fps`: nada anima, então não há quadros novos). O toque chega ao HMI (abaixo), mas a tela só
-mudará com o estado de energia do carro pelo MOST; o rotor também depende do MOST.
+fica no menu, estável (log `visible updates = 0fps`: nada anima, então não há quadros novos). Com o IPU virtual respondendo ao vMOST
+(abaixo), **o toque, o rotor, o aperto e as teclas do controlador navegam no HMI**: tocar em "My MINI" abre a lista, BACK fecha a tela,
+o rotor muda o foco do menu principal (Media muda o tema para laranja) e o aperto abre a entrada com foco.
 
 ## Como usar
 
@@ -51,9 +52,32 @@ iDrive 7. A compilação leva ~1 minuto.
 
 O `ipcvmost` mapeia os registradores do IPU por `/dev/mem` (no QEMU: "external abort on non-linefetch"). O `imcrelay`
 (`src/entryevo/imcrelay.c`, estático, chamadas de sistema diretas) serve os dois sockets IMC do `vmostd` (`/var/run/IMC_Vmost_socket` e
-`..._high`) e os liga por TCP a 10.0.2.100:5701/5702, que o QEMU encaminha (guestfwd) ao **IPU virtual** do IDEmu (`IpuLink`), que por
-enquanto só registra os quadros em `logs/ipu.log` (`u32le 0x5D1D42B6`, `u32be 0x67<<24 | tamanho`, `u32be tipo`, dados; tipo 4 = registro
-de FBlock, 7 = sombra, 2 = mensagem MOST). Sem respostas, o HMI registra `VMOSTConfigurationStatus VMOSTNOK` / `SVC_BusNotOk` e segue.
+`..._high`) e os liga por TCP a 10.0.2.100:5701/5702, que o QEMU encaminha (guestfwd) ao **IPU virtual** do IDEmu (`idemu/vmost.py`), que
+registra tudo em `logs/ipu.log` e responde como o "FADO" do `libvmostpluginimc`.
+
+Quadro IMC (os dois sentidos): `u32le 0x5D1D42B6`, `u32be 0x67<<24 | tamanho`, `u32be tipo`, dados. Do vmostd para o IPU: 2 mensagem MOST,
+4 registro de FBlock local, 5/6 desregistro, 7 sombra (proxy). Do IPU para o vmostd (`ImcConnection::handleIncomingMessage`): 0 endereço do
+nó (u16 BE), 1 estado, 2 mensagem MOST de controle, 3 MOST High, 9 estado da configuração da rede (u8, 1 = OK), 10 ping, 12 registro
+central (u16 FBlocks, u16 sombras, entradas de 3 bytes; só a contabilidade do plugin), 13 memória MOST High, 14 "mande o registro de
+sombras". Mensagem MOST: os dados e um rodapé de 8 bytes: endereço (u16 BE; destino na ida, origem na volta), FBlock, instância, função
+(u16 BE), tipo de operação, 0.
+
+O que o IPU virtual faz, na ordem em que o HMI precisou:
+
+1. **Rede no ar**: no primeiro quadro do vmostd manda o endereço do nó (0x0100) e a configuração OK (tipo 9 = 1): o HMI loga
+   `VMOSTConfigurationStatus VMOSTOk` (antes, `VMOSTNOK` / `SVC_BusNotOk`).
+2. **Registro central**: responde `Get NetworkMaster.CentralRegistry` (02.00, função 0xA01) com os FBlocks do carro (nó 0x0101): os de
+   `VmostIpu.CAR` e toda sombra que o guest registrou (tipo 7), menos as de fornecedor (0xF0+). Sem isso os proxies do HMI não assinam nada.
+3. **Propriedades do carro**: `Notification.Set` (função 0x001: `[1][ouvinte u16][funções u16...]`) e `Get` respondidos pelo `MostCar`
+   do iDrive 5/6 (`idemu/most.py`: mesmo HMI ID5, mesmos FBlocks e layouts): energia `PM_fullon_useron` (d1.02 0x430/0x434), chave no
+   carro (0xC10), terminal (05.00 0x21F)... Com isso `ePowerMode=3, bKeyInCar=1 => bMenuEnabled=1` (antes os menus ficavam desligados).
+   Sem valor conhecido, o ack da assinatura vai só de vez em quando (o HMI a repete até ter um Status).
+4. **Tela ligada** (propriedades que o próprio IPU mantém, `VmostIpu.props`, que valem também dentro do `MostCar`):
+   `SystemFunctionPowerMode.UserMonitorControl` (d1.02 0x432) = 1 e aceita o `Set` do HMI; `Monitor.MonitorStatusFront` (6f.01 0x100,
+   layout de `CPxyMonitor::CMonitorStatusFront::onIncomingMessage`: Pos u16, StatusDisplay, PositionMonitor, Screenformat, TypeMonitor,
+   Resolution, **StatusPicture = 2**, ColorResolution, StatusMonitorReady, SyncError). Sem elas o `CHmiDisplayService` fica em
+   `m_bDisplayEnabled=0` / `m_bMonitorHardwareOn=0` e usa cada toque só para pedir `UserMonitorControl.set(1)` (tela preta ou parada).
+5. **Controlador iDrive** (abaixo).
 
 ### Codificação
 
@@ -128,19 +152,37 @@ na Entry Evo `CID_TOUCH`, `CID_HMI_TOUCH` e `CID_HMI_ACTIVATION_VIA_TOUCH` ficam
 `coding.extra` mudam). Com isso o log do HMI mostra `TCID:true`, `enableTouchDevice(screen, true)` e cada evento:
 `Touch data: src=1, fingers=1 ... eventId=1, X=372, Y=266`, e o evento passa por `isTouchDeviceEnabled` até os ouvintes.
 
-**Por que a tela ainda não muda com o toque:** sem o estado de energia do carro (vem pelo MOST) o HMI fica em `ePowerMode=0,
-bKeyInCar=0 => bMenuEnabled=0` e `powermode 'phonenachlauf user on' or 'user off' -> disable menu`: os itens do menu estão desligados.
+O toque só muda a tela depois dos passos 3 e 4 do IPU virtual (menus ligados e tela ligada). O primeiro toque (ou tecla) depois do boot
+ainda "acorda" a tela, como no carro.
 
-### Controlador (rotor)
+### Controlador (rotor, aperto, inclinação, teclas)
 
-Também vem pelo MOST: o HMI serve o FBlock **CCS** (`creating and registering CCS fblock`, `CDevCCS35up`) e o giro chega como
-`CHmiCCSController::onCCSRotaryEncoder` / `CDevCCS35up::onRotaryEncoderState`, mensagens que o controlador (ZBE) manda ao FBlock pelo
-barramento. O `idemu-wl` ainda converte as teclas do IDEmu em `wl_keyboard`, mas este HMI não o liga. O rotor e o estado de energia
-dependem do mesmo passo: o IPU virtual responder ao `vmostd` (configuração da rede OK, depois as mensagens MOST para os FBlocks do HMI).
+O controlador é o FBlock MOST **CentralControlSystem** (0xE5), instância 1 (ZGW_01); o IPU virtual o serve (`vmost.Zbe`), com o mesmo
+protocolo do `VirtualZBE` do CIC (`idemu/cic.py`) e os layouts do HMI ID5 (`CPxyCentralControlSystem::Cccs*::onIncomingMessage`). Cada
+mensagem começa por dois Eccs, remetente e destinatário: `01` = o controlador (o "drivingZbe"), `1D` = a head unit.
+
+* **RotaryEncoder** (0xC10): `01 1D seq pos_hi pos_lo 1E 00`, posição absoluta (o HMI anda pela diferença). Com o campo de estouro do
+  layout completo (8 bytes) o HMI acusa `SVC_NumberOutOfRange E5.01.C10 | Offset 7`: nesta versão ele não vem.
+* **RotaryEncoderConfig** (0xC30): o `Set` do HMI é `1D 01 handle opções detentes(u16) início(u16) sensor` (`1D 01 nn 00 0000 7FFF 1E`);
+  o controlador confirma com `01 1D handle 00` e passa a contar a partir do **início** (32767). Abaixo dele o HMI só reconfigura (log
+  `[CCS] (ePU, h, #d, s, o)=(1, 0x1, 0, 32767, 0)`) e o rotor não anda.
+* **PushButton** (0xC20): `01 1D seq estado dir campo bits`: campo 0x1E + bits 1 = aperto; 0x1D + dir 1/2/4/8 = inclinação; campo 0 +
+  bits = teclas (1 MENU, 2 BACK, 4 OPTION, 8 RADIO, 16 MEDIA, 32 NAV, 64 TEL).
+* **Vivo**: o HMI só usa um controlador "vivo": `CccsState` do CCSVirtualFBlock (e5.0F, do gateway) = `01 1D cnt 06` (remetente =
+  drivingZbe, estado 6; `CHmiCCSController::onCCSState`). Sem isso: `[CCS] Cannot set configuration: (pu, active, alive)=(1, 1, 0)`.
+
+No log do HMI: `[CCS] Sending CHmiControllerEvent: (KeyCode, pressed, longpressed)=(2, 1, 0)`, `controllerEvent: KeyCode=13` (giro) e
+`GraphicalContext: ... FocusIndex=...` mudando a cada passo. O `rotor`/`key` do runtime (interface, API `input/rotor` e `input/key`) vão
+direto ao `Zbe`; os códigos de tecla são os da interface (os do CIC).
+
+Ferramenta usada para achar isto: os escopos OTF do HMI (`OTF_trace`, no libhmibase) são contextos DLT cujo id é o CRC-16/CCITT (início
+0xFFFF) do nome do escopo (`HmiInput_CTouchDataClient` = `7e67`, `HmiMain_CHmiCCSController_onCCSRotaryEncoder` = `4db2`), registrados
+num nível baixo. Um `SetLogLevel` do DLT (serviço 0x01, apid `HMI`, ctid do escopo) pela porta 3490 os liga em tempo de execução.
 
 ## O que falta
 
-* **IPU virtual**: responder ao vMOST (configuração OK; estado de energia/terminal para liberar os menus; rotor e teclas do ZBE pelo
-  FBlock CCS; idioma, FBlocks do carro). É o que falta para o toque mudar a tela e para o rotor.
+* **Boot intermitente**: em parte dos boots (2 de 6 nas últimas medidas; também visto antes do IPU virtual) a thread principal do HMI
+  para na inicialização dos aplicativos (`alive check TimeOut on proc unit 100`) e o menu não aparece; parar e iniciar de novo resolve.
+* IPU virtual: idioma, dados do carro além dos do `MostCar`, controladores "35up" (e5.03/e5.05), telefone e navegação.
 * Qualidade da imagem: sem o GLSL decompilado dos shaders (`bin/glsl`), alguns efeitos podem sair diferentes do carro.
 * Boot rápido (snapshot), editor de codificação, Windows nativo, marcas BMW/BMW i testadas (só a MINI foi vista desenhando).

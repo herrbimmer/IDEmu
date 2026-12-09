@@ -446,9 +446,9 @@ class EntryEvoRuntime(runtime.Runtime):
         return s
     def snapshot_info(self): return {'valid': False, 'size': 0, 'enabled': False}
     def drop_snapshot(self): pass
-    # ---------- entrada: linhas para o compositor do guest (idemu-wl) pela porta virtio-serial idemu.input ----------
-    #   "d X Y" / "m X Y" / "u" viram wl_pointer, "k CÓDIGO 0|1" wl_keyboard. O controlador de verdade da Entry Evo chega pelo vMOST (IPU) e
-    #   ainda não é emulado; as teclas usam o mapa do HMI do iDrive 7 (mgu7.KEYS), que é da mesma família.
+    # ---------- entrada ----------
+    #   Toque: linhas "d X Y" / "m X Y" / "u" pela porta virtio-serial idemu.input; o idemu-wl as manda ao HMI como PDUs SOME/IP de toque
+    #   (UDP 30567, src/entryevo/wlstub.c). Rotor e teclas: o controlador virtual do IPU (vMOST).
     def send_cmd(self, line):
         with self._cmd_lock:
             s = getattr(self, '_inp', None)
@@ -464,11 +464,8 @@ class EntryEvoRuntime(runtime.Runtime):
         wait = getattr(self, '_t_down', 0) + 0.09 - time.time()
         if wait > 0: time.sleep(wait)
         self.send_cmd('u')
+    # rotor, aperto, inclinação e teclas: o controlador iDrive virtual do IPU (CentralControlSystem e5.01 pelo vMOST, idemu/vmost.py Zbe)
     def key(self, code, val):
-        from . import mgu7
-        lk = code - 1000 if code >= 1000 else mgu7.KEYS.get(code)
-        if lk: self.send_cmd('k %d %d' % (lk, 1 if val else 0))
+        if self.ipu is not None: self.ipu.zbe.key(int(code), bool(val))
     def rotor(self, delta):
-        from . import mgu7
-        for _ in range(min(abs(int(delta)), 20)):
-            k = mgu7.KEY_ROTOR_RIGHT if delta > 0 else mgu7.KEY_ROTOR_LEFT; self.key(k, 1); self.key(k, 0)
+        if delta and self.ipu is not None: self.ipu.zbe.rotate(int(delta))
