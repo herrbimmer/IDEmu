@@ -560,6 +560,7 @@ IDE.LANG_DATA.ru = {
     "boot1.ifs not found in the system package (SWFL \"os\")": "boot1.ifs не найден в системном пакете (SWFL \"os\")",
     "HMI data (data/ro) is not in the \"hmi\" package": "Данные HMI (data/ro) отсутствуют в пакете \"hmi\"",
     "io-ipc-o5.cfg: tchannel line not found": "io-ipc-o5.cfg: строка tchannel не найдена",
+    "most: channel 25 bridge configuration not found (SWFL differs from the validated one)": "most: конфигурация моста канала 25 не найдена (SWFL отличается от проверенного)",
     "Empty GPX": "Пустой GPX",
     "GPX without points (expected trkpt, rtept or wpt)": "GPX без точек (ожидаются trkpt, rtept или wpt)",
     "All points in the route are the same": "Все точки маршрута совпадают",

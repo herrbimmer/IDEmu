@@ -557,6 +557,7 @@ IDE.LANG_DATA.tr = {
     "boot1.ifs not found in the system package (SWFL \"os\")": "boot1.ifs sistem paketinde bulunamadı (SWFL \"os\")",
     "HMI data (data/ro) is not in the \"hmi\" package": "HMI verileri (data/ro) \"hmi\" paketinde değil",
     "io-ipc-o5.cfg: tchannel line not found": "io-ipc-o5.cfg: tchannel satırı bulunamadı",
+    "most: channel 25 bridge configuration not found (SWFL differs from the validated one)": "most: kanal 25 köprüsü yapılandırması bulunamadı (SWFL doğrulanandan farklı)",
     "Empty GPX": "Boş GPX",
     "GPX without points (expected trkpt, rtept or wpt)": "Noktasız GPX (trkpt, rtept veya wpt bekleniyordu)",
     "All points in the route are the same": "Rotadaki tüm noktalar aynı",

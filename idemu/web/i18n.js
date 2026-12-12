@@ -652,6 +652,7 @@ window.IDE = window.IDE || {};
     ['boot1.ifs não encontrado no pacote do sistema (SWFL "os")', 'boot1.ifs not found in the system package (SWFL "os")'],
     ['dados do HMI (data/ro) não estão no pacote "hmi"', 'HMI data (data/ro) is not in the "hmi" package'],
     ['io-ipc-o5.cfg: linha tchannel não encontrada', 'io-ipc-o5.cfg: tchannel line not found'],
+    ['most: configuração da ponte do canal 25 não encontrada (SWFL diferente do validado)', 'most: channel 25 bridge configuration not found (SWFL differs from the validated one)'],
 
     /* ---- gps.py, canbus.py, sshbridge.py, coding.py, swfl.py, ifs.py, guestfs.py: fixed messages ---- */
     ['GPX vazio', 'Empty GPX'],

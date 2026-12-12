@@ -561,6 +561,7 @@ IDE.LANG_DATA.zh = {
     "boot1.ifs not found in the system package (SWFL \"os\")": "在系统包（SWFL“os”）中未找到 boot1.ifs",
     "HMI data (data/ro) is not in the \"hmi\" package": "HMI 数据（data/ro）不在“hmi”包中",
     "io-ipc-o5.cfg: tchannel line not found": "io-ipc-o5.cfg：未找到 tchannel 行",
+    "most: channel 25 bridge configuration not found (SWFL differs from the validated one)": "most：未找到通道 25 桥接配置（SWFL 与已验证的不同）",
     "Empty GPX": "GPX 为空",
     "GPX without points (expected trkpt, rtept or wpt)": "GPX 没有点（应为 trkpt、rtept 或 wpt）",
     "All points in the route are the same": "路线中的所有点都相同",
