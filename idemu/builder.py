@@ -54,6 +54,32 @@ def make_most_pair(most, lib):
     return bytes(srv), bytes(cli), bytes(slib), (ns, nc)
 
 
+# Limite da ponte do canal 25 (CDSYSMOSTServerDSIIPCBridgeStub): o objeto de configuração da ponte devolve 254 como tamanho máximo de
+# uma mensagem MOST (método 3 da vtable, entre "canal 0x4f1" e "timeout 3000 ms"); informationProcessMessage descarta o que passa disso
+# ("IPC message too long"). No carro a ponte só leva o controle do V850, e o MOST High (tipos 1..3) sai pelo SIPC até o J5/INIC. Aqui o
+# V850 virtual faz o papel do J5 e do cluster ao mesmo tempo, então a ponte precisa levar a mensagem inteira (ver docs/CLUSTER_HUD.md).
+MOST_BRIDGE_CFG = bytes.fromhex('f10400e31eff2fe1' 'fe00a0e31eff2fe1' 'b80b00e31eff2fe1')   # movw r0,#0x4f1 / mov r0,#0xfe / movw r0,#0xbb8 (bx lr)
+MOST_BRIDGE_MAX = bytes.fromhex('0108a0e3')                                                 # mov r0,#0x10000
+IOIPC_MAX_MSG = 16384           # max_msg_size do io-ipc com a ponte aberta (o SWFL usa 500)
+
+def patch_most_bridge(most):
+    """Cópia do `most` com o limite da ponte do canal 25 em 64 KB (só 4 bytes mudam; o SWFL não é alterado, a cópia vai para o shim)."""
+    i = most.find(MOST_BRIDGE_CFG)
+    if i < 0 or most.find(MOST_BRIDGE_CFG, i + 1) >= 0:
+        raise BuildError('most: configuração da ponte do canal 25 não encontrada (SWFL diferente do validado)')
+    b = bytearray(most); b[i + 8:i + 12] = MOST_BRIDGE_MAX
+    return bytes(b)
+
+
+def ioipc_cfg(text, most_high=False):
+    """io-ipc-o5.cfg do SWFL para o shim: o transporte vira o V850 virtual (ioipc-idemu.so); com most_high, max_msg_size sobe para as
+    mensagens grandes da ponte do canal 25 (MOST High: uma imagem do terminal do HUD, ImageAddBitmap, leva alguns KB numa chamada)."""
+    text, nsub = re.subn(r'^tchannel=.*$', 'tchannel=t_index=0,filename=ioipc-idemu.so,subopts="idemu=1"', text, flags=re.M)
+    if nsub != 1: raise BuildError('io-ipc-o5.cfg: linha tchannel não encontrada')
+    if most_high: text = re.sub(r'^max_msg_size=\d+', 'max_msg_size=%d' % IOIPC_MAX_MSG, text, flags=re.M)
+    return text
+
+
 class BuildError(Exception):
     pass
 
@@ -267,6 +293,9 @@ def build_shim(env, os_istep, out, log=print):
     # variantes internas forçadas (id -> 0/1): o shim lê /fs/shim/variants.bin (u32 LE: id | valor << 31)
     vt = b''.join(struct.pack('<I', (int(k, 0) & 0xffff) | (int(bool(v)) << 31)) for k, v in sorted((env.get('variants') or {}).items()))
     if vt: t.add('/variants.bin', 0o100644, vt, len(vt))
+    # MOST High até o V850 virtual (padrão; só no modo master): `most` com a ponte do canal 25 aberta + io-ipc com mensagens maiores
+    most_high = os.environ.get('IDEMU_MOST_HIGH', '1') != '0' and not os.environ.get('IDEMU_MOST_CLIENT') \
+        and os.path.isfile(os.path.join(os_istep, 'opt/sys/bin/most'))
     # serviços: números do starter.cfg do próprio SWFL
     cfg = open(os.path.join(os_istep, 'opt/sys/etc/starter.cfg'), errors='replace').read()
     procs = []
@@ -306,6 +335,10 @@ def build_shim(env, os_istep, out, log=print):
             # um único `most` em modo master = servidor MSS local, no lugar do papel remoto do J5 (que não existe aqui); os FBlocks do carro
             # vêm do V850 virtual pela ponte do canal 25 (idemu/most.py).  IDEMU_MOST_CLIENT=1 volta ao modo cliente original.
             ar = re.sub(r'--devmode=client\s*--serverRoleName=\S+', '--devmode=master', ar)
+            if most_high and not os.environ.get('IDEMU_MOST_SERVER'):
+                # MOST High até o V850 virtual: a cópia do `most` com a ponte do canal 25 aberta (patch_most_bridge). IDEMU_MOST_HIGH=0 volta ao original
+                mb = patch_most_bridge(open(os.path.join(os_istep, 'opt/sys/bin/most'), 'rb').read())
+                t.add('/most', 0o100755, mb, len(mb)); nm = '/fs/shim/most'
         if nm_ == 'most':
             # V850_MOSTSUBNET_OMAP_DIRECT_REGISTRATION=1 (definida pelo starter.cfg do SWFL): liga a ponte DSI do `most` em /dev/ipc/ipc25, pela qual
             # o V850 registra sua sub-rede MOST direto na OMAP (é o caminho dos dados do carro); IPC_IP_ADDRESS só aponta o SIPC para o loopback
@@ -319,9 +352,7 @@ def build_shim(env, os_istep, out, log=print):
         if w: rc.append('waitfor %s 20' % w)
         if nm_ == 'servicebroker':
             rc.append('[ -n "$IDEMU_SB_VERBOSE" ] && echo verbose=$IDEMU_SB_VERBOSE > /srv/servicebroker   # depuração do servicebroker')
-    ioc = open(os.path.join(os_istep, 'etc/io-ipc-o5.cfg'), errors='replace').read()
-    ioc, nsub = re.subn(r'^tchannel=.*$', 'tchannel=t_index=0,filename=ioipc-idemu.so,subopts="idemu=1"', ioc, flags=re.M)
-    if nsub != 1: raise BuildError('io-ipc-o5.cfg: linha tchannel não encontrada')
+    ioc = ioipc_cfg(open(os.path.join(os_istep, 'etc/io-ipc-o5.cfg'), errors='replace').read(), most_high)
     iob = ioc.encode(); t.add('/io-ipc.cfg', 0o100644, iob, len(iob))
     lvl = os.environ.get('IDEMU_MOST_TRACE')      # depuração: liga o trace de todos os escopos do `most` (nível 1..7)
     if lvl:
@@ -337,7 +368,7 @@ def build_shim(env, os_istep, out, log=print):
         t.add('/persistTracemost.bin', 0o100644, bytes(pt), len(pt))
         rc.insert(2, 'cp /fs/shim/persistTracemost.bin /var/opt/sys/persistTracemost.bin')
     for i, l in enumerate(rc):      # diagnóstico: registra como o `most` terminou (status 128+sinal) em /var/most.exit
-        if '/opt/sys/bin/most ' in l and l.rstrip().endswith('&'):
+        if ('/opt/sys/bin/most ' in l or '/fs/shim/most ' in l) and l.rstrip().endswith('&'):
             rc[i] = '( ' + l.rstrip()[:-1].rstrip() + '; echo "most exit status $? $(date)" >> /var/most.exit ) &'
     rcb = ('\n'.join(rc) + '\n').encode()
     t.add('/rc.sh', 0o100755, rcb, len(rcb))

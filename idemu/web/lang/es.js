@@ -553,6 +553,7 @@ IDE.LANG_DATA.es = {
     "boot1.ifs not found in the system package (SWFL \"os\")": "boot1.ifs no se encontró en el paquete del sistema (SWFL \"os\")",
     "HMI data (data/ro) is not in the \"hmi\" package": "Los datos del HMI (data/ro) no están en el paquete \"hmi\"",
     "io-ipc-o5.cfg: tchannel line not found": "io-ipc-o5.cfg: no se encontró la línea tchannel",
+    "most: channel 25 bridge configuration not found (SWFL differs from the validated one)": "most: configuración del puente del canal 25 no encontrada (el SWFL difiere del validado)",
     "Empty GPX": "GPX vacío",
     "GPX without points (expected trkpt, rtept or wpt)": "GPX sin puntos (se esperaba trkpt, rtept o wpt)",
     "All points in the route are the same": "Todos los puntos de la ruta son iguales",

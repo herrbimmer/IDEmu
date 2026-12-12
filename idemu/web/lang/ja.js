@@ -561,6 +561,7 @@ IDE.LANG_DATA.ja = {
     "boot1.ifs not found in the system package (SWFL \"os\")": "boot1.ifs がシステムパッケージ（SWFL \"os\"）に見つかりません",
     "HMI data (data/ro) is not in the \"hmi\" package": "HMI データ (data/ro) が \"hmi\" パッケージにありません",
     "io-ipc-o5.cfg: tchannel line not found": "io-ipc-o5.cfg: tchannel 行が見つかりません",
+    "most: channel 25 bridge configuration not found (SWFL differs from the validated one)": "most: チャンネル 25 ブリッジの設定が見つかりません (SWFL が検証済みのものと異なります)",
     "Empty GPX": "空の GPX",
     "GPX without points (expected trkpt, rtept or wpt)": "ポイントのない GPX（trkpt、rtept または wpt が必要）",
     "All points in the route are the same": "ルート上のすべての点が同じです",
