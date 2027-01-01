@@ -19,6 +19,9 @@ O HMI fala com o Kombi (FBlock MOST `0xE0`) e com o HUD (`0xE1`) pelo V850 emula
 
 **Medido (2026-11-08, F30 com `id6_light`):** em repouso e abrindo o menu Mídia/Rádio, o HMI **não mandou nada** ao Kombi nem ao HUD. A única mensagem de saída veio do `0xE5/1` (função `0xc30`). O motivo é que o iDrive emulado não tem motor de navegação nem fonte de mídia: quem gera manobras, listas de faixas e mensagens de check control para o cluster é o próprio HMI quando tem esse conteúdo. Se algum dia ele mandar, aparece na lista da aba (com o nome da função, tirado de `idemu/data/hmi_most_map.json`), mas **o layout dos bytes não foi decodificado**: nada disso é desenhado ainda.
 
+### Terminal do HUD 0x82/0 (opcional)
+Com `IDEMU_HUD_DEVICES=1` (e `HEADUP_DISPLAY` = 1 na codificação) o V850 emulado também serve o terminal do HUD que o cluster hospeda no carro (FBlock `0x82/0`), e a aba ganha o painel **HUD da head unit (terminal 82/00)** com o que a head unit desenha nele. Ver [HUD_TERMINAL.md](HUD_TERMINAL.md).
+
 ### Limites
 * O desenho é do IDEmu, não o do cluster do carro. A aparência é genérica (dois mostradores), sem os temas Comfort, Sport e Eco Pro.
 * Só existe no iDrive 5 e 6 (precisa de CAN e GPS virtuais). No iDrive 7 e 8 a aba fica oculta.
