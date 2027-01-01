@@ -42,8 +42,8 @@
       const gen = d.generation;
       const box = h('div', { class: 'vin-card' },
         h('div', { class: 'vin-head' }, h('div', { class: 'env-ico' }, ic('car', 22)),
-          h('div', null, h('b', null, d.found ? [d.chassis, d.chassis_name && d.chassis_name !== d.chassis ? d.chassis_name : null].filter(Boolean).join(' – ') : IDE.t('Tipo {t} não encontrado', { t: d.type_key })),
-            h('div', { class: 'muted small' }, [IDE.brandName(d.brand), d.model_year ? IDE.t('ano-modelo {y}', { y: d.model_year }) : null, d.maker].filter(Boolean).join(' · '))),
+          h('div', null, h('b', null, d.found ? [d.chassis, d.chassis_name && d.chassis_name !== d.chassis ? IDE.t(d.chassis_name) : null].filter(Boolean).join(' – ') : IDE.t('Tipo {t} não encontrado', { t: d.type_key })),
+            h('div', { class: 'muted small' }, [IDE.brandName(d.brand), d.model_year ? IDE.t('ano-modelo {y}', { y: d.model_year }) : null, IDE.t(d.maker)].filter(Boolean).join(' · '))),
           gen ? IDE.badge(GEN_NAME[gen], 'ok') : IDE.badge('Geração desconhecida', 'muted')),
         h('dl', { class: 'kv' },
           row('Carroceria', d.body), row('Motor', d.engine), row('Tração', d.drive), row('Câmbio', d.gearbox),

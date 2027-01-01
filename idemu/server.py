@@ -399,7 +399,7 @@ class App:
                             if m: found = int(m.group(1))
                             else: time.sleep(0.5)
                         j['rows_read'] = found
-                        if found != want: raise RuntimeError('o guest gravou %s %s de codificação em vez de %d' % (found, 'linhas' if k8 else 'bytes', want))
+                        if found != want: raise RuntimeError(('o guest gravou %s linhas de codificação em vez de %d' if k8 else 'o guest gravou %s bytes de codificação em vez de %d') % (found, want))
                     j['verified'] = True
                 j['step'] = len(steps); j['state'] = 'done'
             except Exception as e:
@@ -432,7 +432,7 @@ class App:
                     upd['coding'].update(c)
             elif sug.get('generation'): notes.append('Esse carro saiu de fábrica com o %s; este ambiente emula o %s. Só o VIN foi gravado.' % (sug['generation'].replace('id', 'iDrive '), gen_env.replace('id', 'iDrive ')))
         elif dec.get('found'):
-            upd['model_name'] = ' '.join(x for x in [sug.get('chassis'), sug.get('model_name')] if x)
+            upd['model_name'] = ' · '.join(x for x in [sug.get('chassis'), sug.get('model_name')] if x)
             if sug.get('generation') and sug['generation'] != gen_env: notes.append('Esse carro saiu de fábrica com o %s; este ambiente emula o %s.' % (sug['generation'].replace('id', 'iDrive '), gen_env.replace('id', 'iDrive ')))
         if self.rt and self.rt.id == eid and self.rt.state in ('booting', 'running'): notes.append('Reinicie o ambiente para o HMI ler a nova codificação.')
         return {'env': self.update(eid, upd), 'decode': dec, 'notes': notes}

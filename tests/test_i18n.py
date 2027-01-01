@@ -64,6 +64,17 @@ class DictionaryTest(unittest.TestCase):
             self.assertEqual(PERCENT.findall(pt), PERCENT.findall(en), 'rule placeholders differ or are reordered: %r / %r' % (pt, en))
             self.assertTrue(PERCENT.search(pt), 'rule without a variable part belongs in DICT: %r' % pt)
 
+    def test_dict_entries_have_no_variable_part(self):
+        """DICT is matched on the whole string: a template such as "could not open %s" there never matches, and the message stays untranslated."""
+        for pair in self.pairs:
+            for s in pair:
+                self.assertIsNone(i18n_check.FORMAT.search(s), 'this belongs in RULES: %r' % s)
+
+    def test_pairs_are_pt_then_en(self):
+        """A simple check (accents only): it does not catch every reversed pair."""
+        for pt, en in self.pairs + self.rules:
+            self.assertFalse(i18n_check.DIACRITICS.search(en) and not i18n_check.looks_pt(pt), 'the pair looks reversed: %r / %r' % (pt, en))
+
     def test_translating_twice_changes_nothing(self):
         """h() translates text that may already have gone through IDE.t, so a translation must not itself be a key for something else."""
         p2e, e2p = {}, {}
@@ -102,6 +113,18 @@ class TranslateTest(unittest.TestCase):
         (['ValueError: valor inválido para vehicle_speed: \'x\''], 'ValueError: Invalid value for vehicle_speed: \'x\''),
         (['KeyError: \'sinal desconhecido: foo\''], 'KeyError: \'Unknown signal: foo\''),
         (['falha ao regravar a codificação: pasta inexistente'], 'Could not rewrite the coding: Folder does not exist'),
+        (['versão 001_002_003: o IDEmu precisa da 030_016_002'], 'version 001_002_003: IDEmu needs 030_016_002'),
+        (['o QEMU terminou (1); veja logs/qemu.log'], 'QEMU exited (1); see logs/qemu.log'),
+        (['o QEMU terminou (1) ao restaurar; veja logs/qemu.log'], 'QEMU exited (1) while restoring; see logs/qemu.log'),
+        (['não consegui abrir a pasta: xdg-open não encontrado'], 'could not open the folder: xdg-open not found'),
+        (['Iniciando o HMI do iDrive 8 (emulação TCG: pode levar vários minutos)'], 'Starting the iDrive 8 HMI (TCG emulation: it can take several minutes)'),
+        (['o guest gravou 12 linhas de codificação em vez de 15'], 'the guest wrote 12 coding rows instead of 15'),
+        (['invalid shim profile name'], 'invalid shim profile name'),
+        (['no supported login/ksh console record in IFS'], 'no supported login/ksh console record in IFS'),
+        (['B48 2,0 l 4 cil. · elétrico'], 'B48 2,0 l 4 cyl. · electric'),
+        (['elétrico'], 'electric'),
+        (['HTTPS indisponível (não consegui criar o certificado HTTPS: x): a localização do celular não funciona, o controle sim'], 'HTTPS unavailable (could not create the HTTPS certificate: x): phone location will not work, control still does'),
+        (['shim profile x has no registered HmiMain3D hash'], 'shim profile x has no registered HmiMain3D hash'),
         (['VIDEO_HANDBRAKE'], 'VIDEO_HANDBRAKE'),
         (['0x1A0'], '0x1A0'),
         (['', None], ''),
@@ -113,6 +136,9 @@ class TranslateTest(unittest.TestCase):
         (['Backing up the current coding'], 'Fazendo backup da codificação atual'),
         (['Head unit'], 'Execução'),
         (['Unknown signal: foo'], 'sinal desconhecido: foo'),
+        (['invalid shim profile name'], 'Nome de perfil de shim inválido'),
+        (['no supported login/ksh console record in IFS'], 'Nenhum registro de console login/ksh suportado no IFS'),
+        (['shim profile x has no registered HmiMain3D hash'], 'O perfil de shim x não tem hash HmiMain3D registrado'),
         (['VIDEO_HANDBRAKE'], 'VIDEO_HANDBRAKE'),
     ]
 

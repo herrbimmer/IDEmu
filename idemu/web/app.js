@@ -142,7 +142,7 @@
         h('header', { class: 'env-head' },
           h('div', { class: 'env-ico' }, ic('car', 24)),
           h('div', { class: 'env-title' }, h('h3', null, IDE.raw(e.name)),
-            h('div', { class: 'env-sub' }, IDE.raw([e.chassis, IDE.brandName(e.brand), e.model_name].filter(Boolean).join(' · ')))),
+            h('div', { class: 'env-sub' }, IDE.raw([e.chassis, IDE.brandName(e.brand)].concat((e.model_name || '').split(' · ').map((x) => IDE.t(x))).filter(Boolean).join(' · ')))),
           IDE.badge(bt, bk)),
         h('dl', { class: 'kv' },
           h('div', null, h('dt', null, 'iDrive'), h('dd', null, IDE.genName(e.kind === 'cic' ? 'id4' : e.kind === 'mgu7' ? 'id7' : e.kind === 'mgu22' ? 'id8' : String(c.hmi_version || '').startsWith('id5') ? 'id5' : 'id6') + (e.kind === 'mgu7' ? ' · ' + IDE.t(e.role === 'rse' ? 'banco traseiro (RSE)' : 'tela central') : ''))),

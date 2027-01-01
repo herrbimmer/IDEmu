@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, 'idemu', 'web')
 I18N_JS = os.path.join(WEB, 'i18n.js')
 JS_FILES = ['util.js', 'wizard.js', 'tabs.js', 'cluster.js', 'camera.js', 'run.js', 'coding.js', 'app.js', 'stats.js', 'envtools.js', 'packages.js', 'onboarding.js']
-PY_FILES = ['server', 'catalog', 'runtime', 'builder', 'gps', 'sshbridge', 'canbus', 'coding', 'codegen', 'swfl', 'ifs', 'guestfs', 'most', 'v850', 'sshshell', 'stats', 'vin', 'sysfiles', 'mgu7', 'mgu', 'cic', 'phone', 'coding7', 'coding8']
+PY_FILES = ['server', 'catalog', 'runtime', 'builder', 'gps', 'sshbridge', 'canbus', 'coding', 'codegen', 'swfl', 'ifs', 'guestfs', 'most', 'v850', 'sshshell', 'stats', 'vin', 'sysfiles', 'mgu7', 'mgu', 'cic', 'phone', 'coding7', 'coding8', 'hostos', '../tools/mgu/build_image']
 
 DIACRITICS = re.compile(r'[áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ]')
 PT_WORDS = re.compile(r'(?<![\w.\-/#_])(?:' + '|'.join("""
@@ -26,6 +26,7 @@ PT_WORDS = re.compile(r'(?<![\w.\-/#_])(?:' + '|'.join("""
     iniciar parar compilar gravar excluir duplicar escolher selecionar mostrar voltar confirmar cancelar copiar limpar fechar
     novo nova carro tela rede porta portas modo erro falha nenhum nenhuma inativo ativo pronto completo linhas pontos raio
     desconhecido desconhecida ausente indisponível iniciando compilando aguardando carregando parado ligado desligado
+    veja terminou falhou lendo montando preparando pacote discos aplicativo rode longo
     """.split()) + r')(?![\w\-_])', re.I)
 # Literals that look like UI English in the JS but are key names, headers or error names.
 UI_EN = re.compile(r'^(?:[A-Z][a-z]+(?:[ ,.:\'?!-]|$)|\d+ [a-z]+ )')
@@ -131,8 +132,11 @@ def js_literals(src):
     return out
 
 
+FORMAT = re.compile(r'%[-+#0]*\d*(?:\.\d+)?[sdrxXfgit]')
+
+
 def norm_format(s):
-    return re.sub(r'%[-+#0 ]*\d*(?:\.\d+)?[sdrxXfi]', '%s', s)
+    return re.sub(r'%[-+#0 ]*\d*(?:\.\d+)?[sdrxXfgi]', '%s', s)
 
 
 class Index:
@@ -141,6 +145,7 @@ class Index:
         self.pt = {p for p, _ in self.pairs}
         self.en = {e for _, e in self.pairs}
         self.rule_pt = {p.replace('%t', '%s') for p, _ in self.rules}
+        self.rule_en = {e.replace('%t', '%s') for _, e in self.rules}        # some messages are written in English in the source
         self.res = [re.compile('^' + ''.join('(.+?)' if x == '%s' else re.escape(x) for x in re.split(r'(%s)', p)) + '$', re.S) for p in self.rule_pt]
 
     def known(self, s):
@@ -152,7 +157,7 @@ class Index:
         if self.known(s):
             return True
         f = norm_format(s)
-        if f in self.rule_pt or (f + '%s') in self.rule_pt or ('%s' + f) in self.rule_pt:
+        if f in self.rule_pt or f in self.rule_en or (f + '%s') in self.rule_pt or ('%s' + f) in self.rule_pt:
             return True
         if any(r.match(f) for r in self.res):
             return True
@@ -292,9 +297,14 @@ def check_data(ix):
     return problems
 
 
+def check_tables(ix):
+    """DICT entries are compared as whole strings, so one with %s in it never matches a real message."""
+    return ['i18n.js: this has a variable part and belongs in RULES: %r' % p for p, e in ix.pairs if FORMAT.search(p) or FORMAT.search(e)]
+
+
 def check():
     ix = Index()
-    return check_js(ix) + check_python(ix) + check_data(ix)
+    return check_tables(ix) + check_js(ix) + check_python(ix) + check_data(ix)
 
 
 def main():

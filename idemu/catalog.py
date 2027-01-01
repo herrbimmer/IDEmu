@@ -206,8 +206,8 @@ def required_packages(kind):
         lab = {'000003a6': ('Sistema do CIC (aplicativos e HMI)', 'os'), '00000417': ('Dados do CIC (mapas, vozes e recursos)', 'data')}
         return [{'id': i, 'version': cic.VERSION, 'label': lab[i][0], 'role': lab[i][1], 'help': 'Pacote do CIC'} for i in cic.PKGS]
     if kind == 'mgu7':
-        out = [{'id': '0000' + i, 'version': mgu7.APP_VER, 'label': 'Aplicativo %s' % i.upper(), 'role': 'app', 'help': 'Sistema e aplicativos do iDrive 7'} for i in mgu7.APP_IDS]
-        out += [{'id': '0000' + i, 'version': mgu7.APP_VER, 'label': 'Dados %s' % i.upper(), 'role': 'data', 'help': 'Dados e recursos do iDrive 7'} for i in mgu7.DATA_IDS]
+        out = [{'id': '0000' + i, 'version': mgu7.APP_VER, 'label': 'Aplicativo do iDrive 7 (%s)' % i.upper(), 'role': 'app', 'help': 'Sistema e aplicativos do iDrive 7'} for i in mgu7.APP_IDS]
+        out += [{'id': '0000' + i, 'version': mgu7.APP_VER, 'label': 'Dados do iDrive 7 (%s)' % i.upper(), 'role': 'data', 'help': 'Dados e recursos do iDrive 7'} for i in mgu7.DATA_IDS]
         out.append({'id': mgu7.KERNEL_PKG, 'version': mgu7.KERNEL_VER, 'label': 'Kernel do Linux', 'role': 'kernel', 'help': 'Núcleo do sistema do iDrive 7'})
         return out
     if kind == 'mgu22':

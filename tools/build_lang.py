@@ -8,6 +8,8 @@ out_<código>_N.json é a lista traduzida, na mesma ordem. Traduções que perde
 import json, os, re, sys
 from collections import Counter
 
+import i18n_check
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PH = re.compile(r'\{\w+\}|%[strdj]')
 
@@ -17,15 +19,16 @@ def main(code, folder):
         src += json.load(open(os.path.join(folder, 'src_%d.json' % i), encoding='utf-8'))
         out += json.load(open(os.path.join(folder, 'out_%s_%d.json' % (code, i)), encoding='utf-8'))
     assert len(src) == len(out), (len(src), len(out))
-    n_rules = 80
-    dict_n = len(src) - n_rules
     bad = 0
     pairs = []
     for en, tr in zip(src, out):
         if not isinstance(tr, str) or not tr.strip() or Counter(PH.findall(en)) != Counter(PH.findall(tr)):
             bad += 1; tr = en; print('marcadores diferentes, mantido em inglês:', en[:70], file=sys.stderr)
         pairs.append((en, tr))
-    d, rules = pairs[:dict_n], pairs[dict_n:]
+    known = {en for _, en in i18n_check.load_tables()[1]}
+    d, rules = [p for p in pairs if p[0] not in known], [p for p in pairs if p[0] in known]
+    lost = [en for en, _ in d if i18n_check.FORMAT.search(en)]
+    assert not lost, 'não estão em RULES no i18n.js: %r' % lost       # com %s no dicionário nunca seriam usados
     lines = ['/* IDEmu – traduções da interface (%s), geradas a partir do inglês. Veja tools/build_lang.py. */' % code,
              'window.IDE = window.IDE || {}; IDE.LANG_DATA = IDE.LANG_DATA || {};', 'IDE.LANG_DATA.%s = {' % code, '  dict: {']
     seen = set()

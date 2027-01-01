@@ -437,7 +437,7 @@
           h('p', { class: 'small muted' }, 'A marca é definida pelo chassi e determina o arquivo de "Dados da marca".'),
           h('dl', { class: 'kv one' },
             h('div', null, h('dt', null, 'Série'), h('dd', null, s.id + ' – ' + IDE.t(s.name))),
-            h('div', null, h('dt', null, 'Chassi'), h('dd', null, ch.code + ' – ' + ch.name)),
+            h('div', null, h('dt', null, 'Chassi'), h('dd', null, ch.code + ' – ' + IDE.t(ch.name))),
             ch.ego_model ? h('div', null, h('dt', null, 'Modelo ego'), h('dd', { class: 'mono' }, ch.ego_model)) : null,
             h('div', null, h('dt', null, 'Arquivos necessários'), h('dd', { class: 'mono small' }, roleList().map((r) => 'swfl_' + r.id).join('  ')))))
           : h('div', { class: 'placeholder' }, 'Escolha o chassi para ver a marca.'));
@@ -609,7 +609,7 @@
         h('p', { class: 'help' }, 'Confira os dados. Ao confirmar, o ambiente é criado e o build começa imediatamente.'),
         h('div', { class: 'review-grid' },
           h('section', { class: 'rv' }, h('h3', null, 'Carro'), h('dl', { class: 'kv one' },
-            row('Nome', W.name), row('iDrive', (genObj() || {}).name || '–'), row('Pasta da VM', W.home || IDE.t('pasta padrão do IDEmu'), true), row('Série', s.id + ' – ' + IDE.t(s.name)), row('Chassi', ch.code + ' – ' + ch.name), row('Marca', IDE.brandName(ch.brand)), row('VIN', c.vin, true))),
+            row('Nome', W.name), row('iDrive', (genObj() || {}).name || '–'), row('Pasta da VM', W.home || IDE.t('pasta padrão do IDEmu'), true), row('Série', s.id + ' – ' + IDE.t(s.name)), row('Chassi', ch.code + ' – ' + IDE.t(ch.name)), row('Marca', IDE.brandName(ch.brand)), row('VIN', c.vin, true))),
           h('section', { class: 'rv' }, h('h3', null, 'Codificação'), h('dl', { class: 'kv one' },
             row('Idioma', lbl(ct.languages, c.language)), row('País', lbl(ct.countries, c.country)),
             row('Unidades', (UNITS.find((u) => u[0] === c.units) || [0, c.units])[1]),
@@ -625,7 +625,7 @@
     /* ---------------- criar + build ---------------- */
     function bodyFromState() {
       if (genObj() && genObj().direct) return { kind: genObj().direct, home: W.home || '', role: genObj().direct === 'mgu7' ? W.role : undefined,
-        coding: genObj().direct === 'cic' ? Object.assign({ language: CIC_LANG[IDE.lang()] || 'en_GB' }, W.vin ? { vin: W.vin.vin } : {}) : W.vin ? { vin: W.vin.vin } : undefined, model_name: W.vin && W.vin.env ? [W.vin.chassis, W.vin.env.model_name].filter(Boolean).join(' ') : undefined, name: W.nameTouched && W.name.trim() ? W.name.trim() : genObj().name + (genObj().direct === 'mgu7' ? (W.role === 'rse' ? ' RSE' : ' CID') : genObj().direct === 'cic' ? '' : ' G70') };
+        coding: genObj().direct === 'cic' ? Object.assign({ language: CIC_LANG[IDE.lang()] || 'en_GB' }, W.vin ? { vin: W.vin.vin } : {}) : W.vin ? { vin: W.vin.vin } : undefined, model_name: W.vin && W.vin.env ? [W.vin.chassis, W.vin.env.model_name].filter(Boolean).join(' · ') : undefined, name: W.nameTouched && W.name.trim() ? W.name.trim() : genObj().name + (genObj().direct === 'mgu7' ? (W.role === 'rse' ? ' RSE' : ' CID') : genObj().direct === 'cic' ? '' : ' G70') };
       return {
         home: W.home || '', name: W.name.trim(), series: W.series, chassis: W.chassis, brand: brand(),
         swfl: Object.fromEntries(Object.keys(W.swfl).map((k) => [k, W.swfl[k].path])),
