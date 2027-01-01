@@ -174,11 +174,12 @@ class App:
         self.save_env(env)
         return self.load_env(eid)
     def _extract_cfg(self, env, os_dir):
-        """Extrai do SWFL do sistema só o que o shim precisa (starter.cfg, io-ipc-o5.cfg, persistTracemost.bin) para <os_dir>."""
+        """Extrai do SWFL do sistema só o que o shim precisa (starter.cfg, io-ipc-o5.cfg, persistTracemost.bin, most) para <os_dir>."""
         from . import swfl
         tmp = os_dir + '_x'
         base = 'fs/sda0/repository/istep/'
-        want = {(base + 'opt/sys/etc', 'starter.cfg'), (base + 'etc', 'io-ipc-o5.cfg'), (base + 'opt/sys/etc', 'persistTracemost.bin')}
+        want = {(base + 'opt/sys/etc', 'starter.cfg'), (base + 'etc', 'io-ipc-o5.cfg'), (base + 'opt/sys/etc', 'persistTracemost.bin'),
+                (base + 'opt/sys/bin', 'most')}          # o `most` vai para o shim com a ponte do canal 25 aberta (builder.patch_most_bridge)
         swfl.extract(env['swfl']['os'], tmp, lambda tp, n, m: (tp.rstrip('/'), n) in want)
         for d, n in want:
             src = os.path.join(tmp, d, n)
