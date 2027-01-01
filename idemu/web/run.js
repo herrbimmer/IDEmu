@@ -315,17 +315,17 @@
     function applyStatus(s) {
       R.status = s;
       const envR = s.env ? IDE.envById(s.env) : null;
-      const bz = s.kind === 'mgu22' ? 'id8' : s.kind === 'mgu7' ? ((s.role || (envR && envR.role)) === 'rse' ? 'rse' : 'id7') : s.kind === 'cic' ? 'cic' : 'id6';     // iDrive 7: tela central do Série 8 (G15); RSE só no ambiente do banco traseiro
+      const bz = s.kind === 'mgu22' ? 'id8' : s.kind === 'mgu7' ? ((s.role || (envR && envR.role)) === 'rse' ? 'rse' : 'id7') : ['ccc','cic'].includes(s.kind) ? 'cic' : 'id6';     // iDrive 7: tela central do Série 8 (G15); RSE só no ambiente do banco traseiro
       if (s.disp && s.disp[0] && !R.haveImage && dispWrap.dataset.disp !== String(s.disp)) {
         dispWrap.dataset.disp = String(s.disp); dispWrap.style.setProperty('--ar', String(s.disp[0] / s.disp[1]));
         dispSize.textContent = IDE.t('{w} × {h} · clique na tela para tocar', { w: s.disp[0], h: s.disp[1] });
       }
       if (bezelBox.dataset.k !== bz) { bezelBox.dataset.k = bz; bezelImg.src = { id8: 'bezel_id8.jpg', id7: 'bezel_id7.jpg', rse: 'bezel_rse.jpg', cic: 'bezel_cic.jpg', id6: 'bezel.jpg' }[bz]; }
       const mgu = !!s.kind;     // iDrive 8: sem CAN, GPS, mapa, SSH, V850 nem editor de codificação por enquanto
-      codingLink.style.display = s.kind === 'cic' ? 'none' : '';
-      if (s.kind === 'cic' && img.width) dispSize.textContent = IDE.t('{w} × {h} · sem tela de toque (use o controlador)', { w: img.width, h: img.height });      // o iDrive 7 tem o editor de codificação
-      bootNote.textContent = IDE.t(s.kind === 'cic' ? 'O boot do CIC leva cerca de 1 minuto (emulação SH-4 sem aceleração).' : s.kind === 'mgu7' ? 'O primeiro boot do iDrive 7 leva cerca de 2 minutos (emulação x86 sem aceleração); os seguintes, cerca de 1 segundo.' : mgu ? 'O boot do iDrive 8 leva cerca de 1 minuto.' : 'O primeiro boot leva cerca de 45 segundos; os seguintes, cerca de 1 segundo.') + ' ';
-      const shown = (t) => !mgu || t === 'logs' || t === 'phone' || (t === 'ssh' && (s.kind === 'cic' || s.kind === 'mgu7' || s.kind === 'mgu22')) || (t === 'gps' && s.kind === 'cic') || t === 'cluster' || t === 'can' || t === 'camera';      // SSH: o CIC (ksh do QNX) e o iDrive 7 (shell do guest) têm console; GPS: o CIC tem um receptor ANTARIS virtual
+      codingLink.style.display = ['ccc','cic'].includes(s.kind) ? 'none' : '';
+      if (['ccc','cic'].includes(s.kind) && img.width) dispSize.textContent = IDE.t('{w} × {h} · sem tela de toque (use o controlador)', { w: img.width, h: img.height });      // o iDrive 7 tem o editor de codificação
+      bootNote.textContent = s.kind === 'ccc' ? 'E60 CCC 路 Java HMI' : IDE.t(s.kind === 'cic' ? 'O boot do CIC leva cerca de 1 minuto (emulação SH-4 sem aceleração).' : s.kind === 'mgu7' ? 'O primeiro boot do iDrive 7 leva cerca de 2 minutos (emulação x86 sem aceleração); os seguintes, cerca de 1 segundo.' : mgu ? 'O boot do iDrive 8 leva cerca de 1 minuto.' : 'O primeiro boot leva cerca de 45 segundos; os seguintes, cerca de 1 segundo.') + ' ';
+      const shown = (t) => s.kind === 'ccc' ? t === 'logs' : !mgu || t === 'logs' || t === 'phone' || (t === 'ssh' && (s.kind === 'cic' || s.kind === 'mgu7' || s.kind === 'mgu22')) || (t === 'gps' && s.kind === 'cic') || t === 'cluster' || t === 'can' || t === 'camera';      // SSH: o CIC (ksh do QNX) e o iDrive 7 (shell do guest) têm console; GPS: o CIC tem um receptor ANTARIS virtual
       tabBar.querySelectorAll('button').forEach((b) => { b.style.display = shown(b.dataset.tab) ? '' : 'none'; });
       if (mgu && !shown(R.activeTab)) selectTab('logs', false);
       const env = s.env ? IDE.envById(s.env) : null;

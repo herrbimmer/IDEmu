@@ -20,6 +20,8 @@ All releases: [Releases](https://github.com/herrbimmer/IDEmu/releases). The pack
 * **Windows:** unzip, double-click `IDEmu.bat` (Python is bundled; you need a GPU driver with OpenGL, see [docs/WINDOWS.md](docs/WINDOWS.md)).
 * **macOS (Apple Silicon):** unzip, then once: `brew install glib pixman gnutls libpng libslirp zstd` and `xattr -dr com.apple.quarantine .`, then run `./IDEmu.command` (or `python3 -m idemu gui`).
 
+An experimental [E60 CCC desktop HMI for Windows](docs/CCC.md) is available from source with your own CCC archives.
+
 ## What's new in v0.3.0
 
 ![IDEmu 0.3](docs/screenshots/v0.3.0/hero.png)

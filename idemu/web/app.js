@@ -95,7 +95,7 @@
     function huName(v) { const x = ((IDE.catalog && IDE.catalog.hu_variants) || []).find((y) => y.id === (v || 'professional')); return x ? x.name : 'Navigation Professional'; }
     function bootRow(e, running) {
       const sn = e.snapshot || {};
-      if (e.kind === 'cic' || e.kind === 'mgu22') return null;          // sem estado salvo (boot rápido) no CIC e iDrive 8
+      if (e.kind === 'ccc' || e.kind === 'cic' || e.kind === 'mgu22') return null;          // sem estado salvo (boot rápido) no CIC e iDrive 8
       const cb = h('input', { type: 'checkbox', checked: e.fast_boot !== false, disabled: running, 'aria-label': 'Fast boot', onchange: async () => { try { await post('/api/env/' + e.id + '/update', { fast_boot: cb.checked }); await IDE.refreshState(); } catch (er) { toastErr(er); } } });
       const cold = h('button', { class: 'link', type: 'button', disabled: running || !!IDE.state.running, onclick: (ev) => startEnv(e, ev.currentTarget, true) }, 'Full boot');
       const del = sn.valid ? h('button', { class: 'link', type: 'button', disabled: running, onclick: async () => { try { await post('/api/env/' + e.id + '/snapshot/delete'); await IDE.refreshState(); } catch (er) { toastErr(er); } } }, 'Delete saved state') : null;
@@ -123,18 +123,19 @@
       }
       const bb = btn(bs === 'ready' || bs === 'error' ? '' : 'primary-o', 'wrench', bs === 'error' ? 'Tentar de novo' : (bs === 'ready' ? 'Recompilar' : 'Compilar'), (b) => buildEnv(e, b), 'Compilar (build) o ambiente');
       bb.disabled = bs === 'building' || running;
-      actions.push(bb);
+      if (e.kind !== 'ccc') actions.push(bb);
       const bc = btn('', 'gear', 'Coding', () => IDE.go('coding/' + e.id), 'Edit the coding of this head unit');
       bc.disabled = bs !== 'ready' || e.kind === 'cic';
       if (e.kind === 'cic') bc.title = IDE.t('a edição de codificação ainda não existe para o CIC');
-      actions.push(bc);
+      if (e.kind !== 'ccc') actions.push(bc);
       const bf = btn('', 'folder', 'Arquivos', () => IDE.sysFilesDialog(e), 'Ver os arquivos do sistema do iDrive, descompactados');
       bf.disabled = bs !== 'ready' && !!e.kind;
       const bv = btn('', 'target', 'VIN', () => IDE.vinDialog(e), 'Ajustar o ambiente ao carro pelo VIN'); bv.disabled = running || bs === 'building';
-      actions.push(bf, bv);
+      if (e.kind !== 'ccc') actions.push(bf, bv);
       const bd = btn('', 'copy', 'Duplicar', () => dupEnv(e)); bd.disabled = running;
       const bx = btn('ghost-danger', 'trash', 'Excluir', () => delEnv(e)); bx.disabled = running;
-      actions.push(bd, bx);
+      if (e.kind !== 'ccc') actions.push(bd);
+      actions.push(bx);
       const prog = h('div', { class: 'build-prog' + (bs === 'building' ? '' : ' hidden') },
         h('div', { class: 'bar' }, h('i', { class: 'js-pct', style: { width: (e.build.pct || 0) + '%' } })),
         h('div', { class: 'prog-txt' }, h('span', { class: 'js-step' }, e.build.step || 'Compilando…'), h('b', { class: 'js-pctn' }, (e.build.pct || 0) + '%')));
@@ -145,7 +146,7 @@
             h('div', { class: 'env-sub' }, IDE.raw([e.chassis, IDE.brandName(e.brand), e.model_name].filter(Boolean).join(' · ')))),
           IDE.badge(bt, bk)),
         h('dl', { class: 'kv' },
-          h('div', null, h('dt', null, 'iDrive'), h('dd', null, IDE.genName(e.kind === 'cic' ? 'id4' : e.kind === 'mgu7' ? 'id7' : e.kind === 'mgu22' ? 'id8' : String(c.hmi_version || '').startsWith('id5') ? 'id5' : 'id6') + (e.kind === 'mgu7' ? ' · ' + IDE.t(e.role === 'rse' ? 'banco traseiro (RSE)' : 'tela central') : ''))),
+          h('div', null, h('dt', null, 'iDrive'), h('dd', null, e.kind === 'ccc' ? 'E60 CCC' : IDE.genName(e.kind === 'cic' ? 'id4' : e.kind === 'mgu7' ? 'id7' : e.kind === 'mgu22' ? 'id8' : String(c.hmi_version || '').startsWith('id5') ? 'id5' : 'id6') + (e.kind === 'mgu7' ? ' · ' + IDE.t(e.role === 'rse' ? 'banco traseiro (RSE)' : 'tela central') : ''))),
           !e.kind ? h('div', null, h('dt', null, 'Head unit'), h('dd', null, huName(c.hu_variant))) : null,
           h('div', null, h('dt', null, 'Série'), h('dd', null, e.series || '–')),
           h('div', null, h('dt', null, 'VIN'), h('dd', { class: 'mono' }, c.vin || '–')),

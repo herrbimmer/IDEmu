@@ -2,7 +2,7 @@
 import os, re, subprocess, json, time, shutil, threading, traceback, mimetypes, datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from . import catalog, builder, runtime, codegen, coding, coding7, coding8, stats, mgu, mgu7, phone, cluster, cic, vin, sysfiles, hostos
+from . import catalog, builder, runtime, codegen, coding, coding7, coding8, stats, mgu, mgu7, phone, cluster, cic, ccc, vin, sysfiles, hostos
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENVS = os.path.join(ROOT, 'environments')
@@ -46,7 +46,7 @@ class App:
         env['snapshot'] = self.snapshot_info(eid, env)
         return env
     def snapshot_info(self, eid, env):
-        if env['build']['state'] != 'ready' or env.get('kind') in ('mgu22', 'cic'): return {'valid': False, 'size': 0, 'enabled': env['fast_boot'] and not env.get('kind')}
+        if env['build']['state'] != 'ready' or env.get('kind') in ('mgu22', 'cic', 'ccc'): return {'valid': False, 'size': 0, 'enabled': env['fast_boot'] and not env.get('kind')}
         e = dict(env); e.pop('build', None); e.pop('snapshot', None)
         try: return (mgu7.Mgu7Runtime if env.get('kind') == 'mgu7' else runtime.Runtime)(self.env_dir(eid), e).snapshot_info()
         except OSError: return {'valid': False, 'size': 0, 'enabled': env['fast_boot']}
@@ -60,6 +60,9 @@ class App:
         b = self.builds.get(eid)
         if b: return {k: b[k] for k in ('state', 'pct', 'step', 'error', 'built_at')}
         d = self.env_dir(eid)
+        if self.env_kind(eid) == 'ccc':
+            ready = ccc.image_ready(d)
+            return dict(state='ready' if ready else 'error', pct=100 if ready else 0, step='CCC', error=None if ready else 'Missing CCC assets', built_at=None)
         if self.env_kind(eid) == 'mgu7':
             if mgu7.image_ready(): return {'state': 'ready', 'pct': 100, 'step': 'Pronto', 'error': None, 'built_at': datetime.datetime.fromtimestamp(os.path.getmtime(mgu7.OUT + '/root.img')).isoformat(timespec='seconds')}
             return {'state': 'none', 'pct': 0, 'step': '', 'error': None, 'built_at': None}
@@ -189,6 +192,7 @@ class App:
     def start_build(self, eid):
         with self.lock: return self._start_build(eid)
     def _start_build(self, eid):
+        if self.env_kind(eid) == 'ccc': raise ApiError('CCC uses local HMI assets')
         env = self.load_env(eid); env.pop('build', None); env.pop('snapshot', None)
         if self.rt and self.rt.id == eid and self.rt.state != 'stopped': raise ApiError('pare o ambiente antes de compilar')
         b = self.builds.get(eid)
@@ -284,13 +288,16 @@ class App:
         if not k and self._shim_stale(eid):              # IDEmu atualizado: refaz o shim (correções do guest, como a entrada do rotor) antes de subir
             try: self._rebuild_shim(eid, env); print('shim de %s refeito (bibliotecas do guest mais novas)' % eid)
             except Exception as e: print('aviso: shim de %s não foi refeito (%s); usando o anterior' % (eid, e))
-        self.rt = cic.CicRuntime(self.env_dir(eid), env) if k == 'cic' else mgu.MguRuntime(self.env_dir(eid), env) if k == 'mgu22' else mgu7.Mgu7Runtime(self.env_dir(eid), env) if k == 'mgu7' else runtime.Runtime(self.env_dir(eid), env)
+        runtime_cls = {'ccc': ccc.CccRuntime, 'cic': cic.CicRuntime, 'mgu22': mgu.MguRuntime,
+                       'mgu7': mgu7.Mgu7Runtime}.get(k, runtime.Runtime)
+        self.rt = runtime_cls(self.env_dir(eid), env)
         self.last_id = eid
         try: self.rt.start(cold=cold)
         except Exception as e: raise ApiError(str(e), 500)
     # ---- codificação (coding) ----
     def coding_info(self, eid):
         env = self.load_env(eid)
+        if env.get('kind') == 'ccc': raise ApiError('CCC coding is unavailable')
         if env.get('kind') == 'cic': raise ApiError('a edição de codificação ainda não existe para o CIC')
         try: d = coding7.describe(env, self.env_dir(eid)) if env.get('kind') == 'mgu7' else coding8.describe(env, self.env_dir(eid)) if env.get('kind') == 'mgu22' else coding.describe(env, self.env_dir(eid))
         except Exception as e: raise ApiError('não foi possível ler os parâmetros de codificação: %s' % e, 500)
@@ -305,6 +312,7 @@ class App:
     def _flash(self, eid, changes=None, note='', reset=False, restore=None):
         """Grava a codificação: backup -> aplica -> regenera shim.img -> reinicia a head unit (se estiver ligada) -> confere que o HMI leu a tabela nova."""
         env = self.load_env(eid); env.pop('build', None); env.pop('snapshot', None)
+        if env.get('kind') == 'ccc': raise ApiError('CCC coding is unavailable')
         if env.get('kind') == 'cic': raise ApiError('a gravação de codificação ainda não existe para o CIC')
         if env.get('kind') in ('mgu7', 'mgu22'): return self.flash7(eid, env, changes, note, reset, restore)
         if self.build_info(eid)['state'] != 'ready': raise ApiError('compile o ambiente antes de gravar a codificação')
