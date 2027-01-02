@@ -154,7 +154,14 @@
     }
     let rotorPend = 0, rotorT = null;
     function flushRotor() { clearTimeout(rotorT); rotorT = null; const d = rotorPend; rotorPend = 0; if (d) send('/api/input/rotor', { delta: d }); }
-    const sendKey = (code, val) => { flushRotor(); send('/api/input/key', { code, val }); };
+    // MAP: o código 5 é a tecla RADIO do controle antigo (abre Mídia/Rádio); no iDrive 6 e no 8 quem abre o mapa é o 17. Os outros sistemas seguem com o 5.
+    function keyCode(code) {
+      if (code !== 5) return code;
+      const s = R.status || {}, env = s.env ? IDE.envById(s.env) : null;
+      if (s.kind === 'mgu22') return 17;
+      return !s.kind && !String((env && env.coding && env.coding.hmi_version) || '').startsWith('id5') ? 17 : code;
+    }
+    const sendKey = (code, val) => { flushRotor(); send('/api/input/key', { code: keyCode(code), val }); };
     svg.querySelectorAll('.hw').forEach(wireKey);
     const sendTilt = (dir) => { flushRotor(); send('/api/input/tilt', { dir }); };
     function sendRotor(n) {

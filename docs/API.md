@@ -82,7 +82,7 @@ GET  /api/run/status -> {"state":"stopped|booting|running|error","env":"id"|null
         "ports":{"ssh":2222,"can":29536,"gps":29537},"frame_seq":123,"fps":4.2,"error":null}
 GET /api/run/frame?since=<seq> -> quadro cru (RGB, cabeçalhos X-Frame-Seq/W/H); segura a resposta até haver um quadro novo (204 se não houver em 1,5 s)
 GET  /api/run/screen.png          -> PNG do display do carro (1440x540) ; cabeçalho X-Frame-Seq
-POST /api/input/key   {"code":1..14,"val":1|0}   códigos: MENU1 BACK2 OPTION3 CD4 RADIO5 TEL6 NAV7 PRESS8 N9 S10 W11 E12 RIGHT13 LEFT14
+POST /api/input/key   {"code":1..17,"val":1|0}   códigos: MENU1 BACK2 OPTION3 CD4 RADIO5 TEL6 NAV7 PRESS8 N9 S10 W11 E12 RIGHT13 LEFT14; iDrive 6 e 8: MAP17 (o 5 abre Mídia/Rádio)
 POST /api/input/rotor {"delta":n}   n>0 horário (envia |n| passos), n<0 anti-horário
 POST /api/input/tilt  {"dir":"up|down|left|right"}
 POST /api/input/click {"x":0..1439,"y":0..539,"down":true|false,"move":true|false}   toque no display (iDrive 5, 6 e 8); move=true arrasta o dedo já apoiado; ver docs/TOQUE.md

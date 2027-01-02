@@ -67,7 +67,7 @@ Scene paths depend on the menus, so on the coding: an extra entry above the targ
 ```
 
 * Steps: `key`, `rotor`, `tilt` (`up`, `down`, `left`, `right`), `tap` (`[x, y]`) and `wait` (seconds). Tap and mask coordinates are fractions of the screen.
-* Keys: 1 MENU, 2 BACK, 3 OPTION, 4 MEDIA, 5 MAP, 6 COM, 7 NAV, 8 controller press. iDrive 7 ignores 5 and 7.
+* Keys: 1 MENU, 2 BACK, 3 OPTION, 4 MEDIA, 5 RADIO, 6 COM, 7 NAV, 8 controller press, 17 MAP (iDrive 6 and 8). iDrive 7 ignores 5 and 7.
 * `home` runs before every scene. The HMI remembers the focus of each list, so go to the top (`{"rotor": -15}`, lists clamp) before counting entries.
 * `mask` hides live content: clocks, dates, maps, status icons.
 
