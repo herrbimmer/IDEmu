@@ -54,6 +54,14 @@ def find_pkg(psdz=None):
     return None
 
 
+def has_drawing_engine(qemu):
+    """True if this QEMU can draw like the Carmine (src/cic/cic_carmine.c). Builds from before it existed would show a black screen."""
+    try:
+        with open(qemu, 'rb') as f: return b'cic-carmine-engine=' in f.read()
+    except OSError:
+        return False
+
+
 def image_ready():
     return all(os.path.isfile(os.path.join(OUT, n)) for n in IMAGES) and os.path.isfile(QEMU)
 
@@ -196,7 +204,11 @@ class CicRuntime(runtime.Runtime):
         import sys
         sys.path.insert(0, os.path.join(ROOT, 'tools', 'cic'))
         import hmiinput
-        hmiinput.patch_flash_file(os.path.join(OUT, 'flash.img'))      # entrada do controlador (imagens montadas antes dela)
+        run = _cicrun(); sw = run.swdraw()            # CIC_SWDRAW and CIC_FPS can change between two starts
+        if sw == '0' and not has_drawing_engine(QEMU):
+            sw = '1'; self.con.append('[idemu] este QEMU não tem o motor de desenho do Carmine: desenho por software, lento (recompile com src/cic/build.sh)')
+        run.patch_ifs_file(os.path.join(OUT, 'ifs.bin'), sw)
+        hmiinput.patch_flash_file(os.path.join(OUT, 'flash.img'), sw=sw == '1')      # entrada do controlador (imagens montadas antes dela)
         if self.zbe: self.zbe.close(); self.zbe = None
         shutil.rmtree(self.run, ignore_errors=True); os.makedirs(self.run, exist_ok=True); os.makedirs(self.logd, exist_ok=True)     # exist_ok: no Windows um arquivo ainda mapeado impede o rmtree completo
         # flash gravável desta execução (clone APFS, instantâneo): o snapshot=on gravava num qcow2 temporário e às vezes travava o QEMU
@@ -339,6 +351,7 @@ class CicRuntime(runtime.Runtime):
 
     # ---------- entrada: controlador iDrive virtual ----------
     def send_cmd(self, line):
+        self.last_input = time.time()                 # the next picture is wanted right away (server.py, run/frame)
         with self._cmd_lock:
             if self._sock is None:
                 self._sock = ipc.dgram_socket()

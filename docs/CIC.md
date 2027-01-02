@@ -17,7 +17,7 @@ o controlador, pelo mesmo canal MTP do rotor; o HMI troca de idioma na hora. O a
 compartilhada em `<IDEmu>/cic` (`ifs.bin`, `flash.img`, `efs.ifs`, a partir de `swfl_000003a6` e `swfl_00000417` 008_090_002 da PSdZData; alguns
 segundos) e **Iniciar** sobe `bin/qemu-system-sh4` (`idemu/cic.py`). A tela do carro mostra o Hauptmenü real; o boot leva ≈ 70 s até `running`.
 * **Vídeo no app**: o QEMU grava a tela composta em `frame.rgb` (formato `IDFR` dos outros ambientes) quando `CIC_FRAME` está definido, no
-  máximo ~30 quadros/s e só quando a VRAM das camadas muda (dirty log). Não depende da janela do QEMU.
+  máximo uma vez por sincronismo vertical (60 Hz) e só quando a VRAM das camadas muda (dirty log). Não depende da janela do QEMU.
 * **Composição**: ignora o alpha da camada (o `libffb` não grava alpha no blend, então ele é inconsistente) e trata só a cor de limpeza
   `0xffffff00` como transparente. Isso eliminou o retângulo claro e a faixa escura perto do ícone.
 * **Boot ≈ 2× mais rápido**: o log de depuração do QEMU (`-d guest_errors,unimp`, uma linha por acesso ao FPGA) fica desligado no app
@@ -73,7 +73,7 @@ moldura laranja de foco e "CD/Multimedia" corretos). O que era:
   ligada, `Ln_MODE_W_H`, `Ln_ORG_ADR`) sobre fundo preto com o alpha por pixel; `0x10008c` era o `L5_ORG_ADR`. O `libffb` não grava alpha
   no blend, então pixel com alpha 0 que não seja a cor `0xffffff00` é tratado como opaco. Só recompõe quando a configuração das camadas
   muda ou a VRAM delas é escrita (dirty log), porque a composição roda com o lock global.
-* **`CIC_HMISRCM1`** (padrão 1, patch no HmiMain do IFS2): o HMI mistura imagens em duas passadas, RGB (planemask `0x00ffffff`, modo
+* **`CIC_HMISRCM1`** (só com o desenho por software, `CIC_SWDRAW=1`; patch no HmiMain do IFS2): o HMI mistura imagens em duas passadas, RGB (planemask `0x00ffffff`, modo
   `SRC_M1/DST_1mM1`) e só alpha (planemask `0xff000000`, `SRC_1/DST_1mM1`). O `libffb` ignora o planemask e a 2ª passada vira, no RGB,
   `src + dst*(1-As)`: onde a imagem tem branco transparente satura em branco. A 2ª passada passa a usar `SRC_M1` (um "over" normal).
 * **`CIC_NOESSENTIAL`** (padrão 1, patch no Root): sem HD o `PNaviWrapper` só fica pronto por timeout (~45 s), o HMI registra depois e
@@ -97,7 +97,7 @@ depois de `DM642::Loaded` o `CicHighEceUsaSecond`/HMI sobe e o sistema fica em C
 ## Como o vídeo chega à tela (resumo do que foi feito em 2026-11-08)
 * **Carmine** (`src/cic/cic_pci.c`): BAR2 = VRAM de 128 MB (RAM), BAR3 = registradores de 8 MB; janela PCI idêntica ao físico (o `build.sh` alarga o PPN da UTLB para 32 bits);
   FIFO/sincronização/ISR/I2C simulados só o suficiente para o `devg-carmine.so` inicializar; saída pela camada 4 (`0x10008c` = endereço na VRAM), palavras de 32 bits `R<<24|G<<16|B<<8|A`.
-  **Não há interpretador das display lists do Carmine**: o `devg-carmine.so` é alterado em memória (patch no IFS, `CIC_SWDRAW`, padrão 1) para que `devg_get_corefuncs` e
+  As display lists do Carmine são executadas pelo `src/cic/cic_carmine.c` (ver "Desenho pelo Carmine emulado"). Com `CIC_SWDRAW=1`, como antes dele, o `devg-carmine.so` é alterado em memória (patch no IFS) para que `devg_get_corefuncs` e
   `devg_get_contextfuncs` não sobrescrevam as rotinas de desenho do `libffb` (software) com as do hardware; `wait_idle`, `nlfuncs`, `isr` e o gerenciador de memória continuam os do Carmine.
 * **Interrupção do FPGA** em IRL 10 (`INTEVT 0x340`) com máscara `INT2MSKR`; **RAM** acima de 256 MB em `0x58000000` (`CIC_RAM`, padrão 384 MB; o IFS2 de 34 MB precisa dela).
 * **O Root (`CicHighEceUsaRoot`) é remendado em memória** (`tools/cic/run.py`, todos ligados por padrão; `=0` desliga) porque não há MOST, Ethernet nem decodificador de vídeo:
@@ -108,12 +108,14 @@ depois de `DM642::Loaded` o `CicHighEceUsaSecond`/HMI sobe e o sistema fica em C
 | `CIC_MOSTSKIP` | `CMOSTStateFSM::fullyOperable()` vai de `Unloaded` direto para `FullyOperable` (o `dev-mlb` nunca chega a `RUN`, falta o núcleo MLB/INIC) |
 | `CIC_NOETH` | `CEthernetStateFSM::triggerStartIONet()` vai direto para `IONetStarted` (o `io-net` espera o NIC Micrel e `/etc/IFS2Ready`) |
 | `CIC_NOVIDEO` | `CPVideoWrapper::triggerFullyOperable()` chama o setter de estado direto (o `dev-videoctrl` morre: falta o decodificador SAA717x no I2C do Carmine) |
-| `CIC_SWDRAW` | `1` (padrão) = os dois patches do `devg-carmine.so`; `core` ou `ctx` = só um (para diagnóstico) |
+| `CIC_SWDRAW` | `0` (padrão) = o driver original desenha pelo Carmine emulado; `1` = os dois patches do `devg-carmine.so` (desenho por software); `core` ou `ctx` = só um (para diagnóstico) |
+| `CIC_FPS` | ritmo das animações: `30` (padrão, como no carro) ou `60` imagens por segundo |
+| `CIC_TLB` | (QEMU) `0` = TLB como no QEMU original, para comparação |
 | `CIC_NORESET`, `CIC_NOECURESET` | só depuração: ignora o pedido de reset à IOC (canal 2) e transforma `executeReset()` em `rts` |
 | `CIC_NODSPRESET` | `CPAudioWrapper` não pede mais reset de ECU (`23ecu`) quando o DSP de áudio não responde (padrão 1) |
 | `CIC_CLAMP` | timeout do estado de bornes vale Clamp15 (ignição ligada); padrão 1 |
 | `CIC_NOESSENTIAL` | componente essencial que estoura o prazo do plano é tratado como não essencial (padrão 1) |
-| `CIC_HMISRCM1` | HmiMain: a passada "só alpha" das misturas usa SRC_M1 (o libffb ignora planemask; padrão 1) |
+| `CIC_HMISRCM1` | HmiMain: a passada "só alpha" das misturas usa SRC_M1 (o libffb ignora planemask; padrão 1 com `CIC_SWDRAW=1`, senão 0) |
 | `CIC_NOHEARTBEAT` | experimento antigo (padrão desligado) |
 | `CIC_WUR`, `CIC_IOC3`, `CIC_E2P_FILL` | (QEMU) motivo de wake-up, estado externo e preenchimento da E2P enviados pela IOC emulada |
 | `CIC_DISPLAY=cocoa` | abre a janela do QEMU (o padrão é sem janela) |
@@ -171,7 +173,7 @@ carregados por `dev-dspipc`. O aplicativo principal é `/usr/HBproject/CicHighEc
   `vdev-tunnelipc` etc. O **`CicHighEceUsaRoot` inicia** ("### Starting CicHighEceUsaRoot") e sai porque ninguém responde do outro lado do IPC (ver abaixo).
 * **EFS_RO**: o original é um FFS3 de flash cuja tabela de partições não vem nos pacotes (o `devf-generic` cria só uma partição crua). O `tools/cic/efs.py` monta a
   árvore a partir dos três `tar.gz` do pacote `3a6` (fontes, `res`, `opt`, `usr`...; sem mapas e sem voz por falta de espaço) num imagefs (`mkimagefs.py`),
-  que o `run.py` grava na flash em `0x4D80000` e monta com `memifs2 -D ... /mnt/EFS_RO` (o `-D` desliga o DMA, que o DMAC não emula). O IFS2 também sobe sem DMA
+  que o `run.py` grava na flash em `0x4D80000` e monta com `memifs2 -D ... /mnt/EFS_RO` (o `-D` desliga o DMA: o DMAC emulado só copia memória para memória, sem interrupção). O IFS2 também sobe sem DMA
   (o `run.py` troca `-3` por `-D` no `starter.cfg`, em memória).
 * O IPL da Harman não existe nos pacotes. O IDEmu faz o papel dele: carrega o IFS em `0x08010000`, entra em `0x880138e0` e grava na cabeça do IFS a lista de
   parâmetros (tag `0x8004` = RAM) e os argumentos do startup (`-vvv -D0xFFEB0000...`).
@@ -198,7 +200,51 @@ O console QNX (`ksh` na SCIF1, `ser1.sock`) agora também fica em `shell.sock` (
 assim que o HMI está pronto. Testado: `ssh -F <ambiente>/ssh/ssh_config idemu 'uname -a'` → `QNX l6target 6.3.2 ... HB_SH7785 shle`. O firmware não tem `head`, `cksum` nem `base64`;
 o `ksh` responde devagar (a primeira linha leva alguns segundos na emulação SH-4).
 
+## Desenho pelo Carmine emulado (2027-01-02)
+O `devg-carmine.so` original voltou a desenhar, e o QEMU executa as display lists dele no host (`src/cic/cic_carmine.c`). O desenho por software do `libffb` agora é só uma opção.
+Para as animações andarem no ritmo do carro faltavam mais duas coisas: faltas de TLB mais baratas e um relógio do guest em tempo real (as duas abaixo).
+| Windows 11, Ryzen 7 5800X3D (um boot de cada) | v0.3.0 | Agora | Agora, `CIC_FPS=60` |
+|---|---|---|---|
+| Um passo do rotor até a imagem nova (mediana de 10) | 2,24 s | 0,04 s | 0,03 s |
+| Imagens em uma transição de menu | 1 | 17-23 em cerca de 0,85 s | 18-39 em cerca de 0,8 s |
+| Boot | 62,8 s | 34,1 s | 34,1 s |
+
+**Como o driver fala com o chip.** Ele escreve três palavras na FIFO em `0x28400`: `0x34000000`, endereço de uma display list na memória de vídeo, número de palavras. As listas são copiadas para lá pelo
+DMAC do SH7785 (modelo em `cic_soc.c`: memória para memória, o bloco inteiro de uma vez). `0xdd000001` no fim de uma lista pede a interrupção `0x800`. Todas as 1507 listas de uma gravação são entendidas.
+| Comando | Significado |
+|---|---|
+| `f1 nn rrrr` + nn palavras | grava os registradores a partir de rrrr: `108` profundidade de cor, `10c` operação raster, `10d` mistura (bit 0 liga, bits 8-11 fator da origem e 12-15 do destino, na ordem do OpenGL), `110`/`111` destino e stride, `115`-`118` recorte x/y, `11d` mapa de alpha, `11f` canais graváveis (bits 3-0 = RGBA), `120` cor de preenchimento (ARGB), `a8`/`a9` ambiente de textura, `bc` cor constante (RGBA) |
+| `0941` xy, wh | preenche |
+| `0f44` origem, stride, xy, destino, stride, xy, wh | copia |
+| `1f00` origem, stride, xy, stride do mapa, xy do mapa, xy do destino, wh | mistura com um mapa de alpha |
+| `1900` endereço, h:w, formato | textura (`50002` = 32 bits, `0` = alpha de 8 bits); stride = largura |
+| `2113`, 6 x `3000` x, y, s, t, `2300` | dois triângulos com textura, aqui sempre um retângulo; ponto fixo 16.16 |
+* O chip roda em uma thread própria, em ordem, como o de verdade. A composição das camadas e a escrita do `frame.rgb` também acontecem nela, uma vez por sincronismo vertical e só se algo mudou.
+* **Conferido contra o `libffb`**: em 14 telas as imagens diferem no máximo 2/255 (arredondamento), fora uma mancha escura na moldura redonda do ícone, que é um erro do desenho por software, e os valores ao vivo.
+  Em duas telas um ícone de engrenagem meio escondido ficou diferente, provavelmente outro momento da animação.
+* **Não coberto:** 3D (navegação), texturas de 16 bits, vértices em ponto flutuante. Se o driver mandar um comando que o `cic_carmine.c` não conhece, o resto daquela lista é ignorado e o QEMU avisa uma vez, em uma linha
+  `carmine: ...` da saída dele (na interface: Logs → QEMU; arquivo `environments/<id>/logs/qemu.log`). Nos testes isso não aconteceu.
+* **Chave:** `CIC_SWDRAW=1` = desenho por software. É aplicada ao `ifs.bin` e à `flash.img` em cada início (`run.patch_ifs_file`, `hmiinput.patch_drawing`). Com um QEMU anterior ao motor de desenho, o IDEmu usa o desenho por software sozinho.
+
+**30 ou 60 imagens por segundo.** O HMI move as animações com um timer de 30 ms (`CPeer::s_animationTimer`, `mov #30,r1` em `0x08ac68ec`), cerca de 30 imagens por segundo. É o ritmo do carro e o padrão aqui.
+`CIC_FPS=60` encurta o timer para 15 ms, uma imagem por sincronismo vertical. O `CPeer::onAnimationTimer` usa o tempo que passou de verdade, então isso só acrescenta imagens, sem mudar a velocidade das animações. Defina a
+variável antes de iniciar o IDEmu; ela é aplicada à `flash.img` em cada início do CIC, e sem ela volta a 30.
+
+**Faltas de TLB mais baratas** (`src/cic/build.sh`, marcador `cic: fast TLB` em `target/sh4/helper.c`). 85% do tempo ia para o código de TLB do próprio QEMU e só 13% para o código do guest. O guest troca uma entrada da UTLB de 64 entradas
+a cada falta, e o QEMU descartava a página nos 22 modos de MMU todas as vezes (o SH-4 usa 2). Com o motor de desenho mas sem esta mudança (`CIC_TLB=0`), uma transição de menu tem só 12-15 imagens, uma a cada 67 ms.
+* Uma entrada trocada na UTLB ou na ITLB continua na TLB do QEMU. O guest vê uma CPU com uma TLB maior, ou seja, menos faltas. A invalidação continua funcionando porque o QNX lê as tabelas da TLB por índice antes de limpar
+  entradas (`0x88042420` no `procnto-instr`): o primeiro acesso a uma tabela depois de uma troca descarta tudo o que o QEMU guardou. `MMUCR.TI` e um ASID novo já faziam isso. Um `LDTLB` sem falta anterior naquela página descarta a página.
+* O tratador de falta deste kernel só copia uma entrada de uma tabela de páginas de dois níveis. O QEMU faz o mesmo sem gerar a exceção (`cic_walk`), se o código em `VBR + 0x400` tiver a soma de verificação exatamente desse tratador.
+* **Diferente da UTLB sombra abaixo:** nada é procurado, então não há trabalho extra por falta.
+
+**Relógio do guest.** O `hw/timer/sh_timer.c` reiniciava o contador sempre que o guest confirmava um tick, e um tick que chegava antes da confirmação se perdia (até 77% sob carga). O relógio do QNX andava a cerca de 2/3
+do tempo real, então toda animação e todo timeout demoravam demais. Agora o contador não para e os ticks atrasados são entregues um depois do outro: 1000 por segundo, medido.
+
+**100% de CPU com a imagem parada** é o laço ocioso do kernel (`0x8806e436`): ele nunca dorme, então o QEMU também não pode.
+
 ## Onde o tempo vai (medido em 2026-11-10, HMI parado no menu)
+**Superado em 2027-01-02 (ver a seção anterior):** os números abaixo são de antes do motor de desenho e das faltas de TLB mais baratas.
+
 `-d int` por 3 s no QEMU em regime: **≈ 45 000 exceções por segundo**, 63 % `tlb_miss` (≈ 28 000/s: a UTLB de 64 entradas com troca aleatória é pequena para o HMI), 29 % `trapa`
 (chamadas do QNX, ≈ 13 000/s), o resto `dtlb_miss_write`, `fpu_disable` (troca preguiçosa do contexto da FPU) e `illegal_instruction`. O QEMU fica em ≈ 100 % de CPU mesmo com a tela
 parada. Amostrar o PC pelo gdbstub **engana** (o QEMU só para em fronteiras de bloco e 93 % das amostras caem nos vetores de exceção); o que vale é o `sample` do macOS no processo do QEMU:

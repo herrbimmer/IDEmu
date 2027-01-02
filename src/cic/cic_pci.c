@@ -14,6 +14,9 @@
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
+#include "qemu/rcu.h"
+#include "qemu/thread.h"
+#include "qemu/main-loop.h"
 #include "qapi/error.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
@@ -24,6 +27,7 @@
 #include "qemu/timer.h"
 #include "qom/object.h"
 #include "cic.h"
+#include "cic_carmine.h"
 
 #define TYPE_CIC_PCIC "cic-pcic"
 OBJECT_DECLARE_SIMPLE_TYPE(CicPcic, CIC_PCIC)
@@ -513,8 +517,7 @@ static uint64_t carmine_read(void *o, hwaddr a, unsigned size)
 }
 
 /*
- * FIFO de comandos (0x28400): os comandos são palavras de 32 bits; por enquanto só interpretamos o "store" (0x34000000, endereço, valor),
- * que o driver usa como marca de sincronismo.
+ * Command FIFO (0x28400), 32-bit words. The driver only sends one command here: run a display list. Everything else is in the lists (cic_carmine.c).
  */
 static struct { uint32_t w[4]; int n; } cfifo;
 
@@ -525,20 +528,131 @@ static void carmine_irq_update(CicPciMem *s)
     pci_set_irq(PCI_DEVICE(s), (s->regs[0x400000 >> 2] & s->regs[0x400004 >> 2]) != 0);
 }
 
+static void carmine_gpu_dirty(void *o, uint32_t addr, uint32_t len)
+{
+    CicPciMem *s = o;
+    if (memory_region_is_ram(&s->bar1)) {     /* not with CIC_VRAM_TRACE */
+        memory_region_set_dirty(&s->bar1, addr, len);
+    }
+}
+
+/*
+ * The chip works in its own thread, in parallel with the guest CPU, like the real one: display lists and "show this frame" requests run in the
+ * order they were given. The thread never takes the global lock, so the vCPU may wait for room in the queue while it holds it. Interrupts are
+ * raised by a bottom half in the main loop.
+ */
+#define GPU_QUEUE 128
+#define GPU_LIST_MAX 8192                   /* words; the driver uses 1024 */
+typedef struct {
+    bool show;
+    uint32_t n;
+    uint32_t cfg[18];                       /* show: layer registers */
+    uint32_t *w;                            /* list: a copy, the guest reuses its buffers */
+} GpuJob;
+static struct {
+    QemuThread thread;
+    QemuMutex lock;
+    QemuCond work, room;
+    GpuJob job[GPU_QUEUE];
+    unsigned head, tail;                    /* head = next to run */
+    QEMUBH *irq_bh;
+    bool running;
+} gpu;
+
+static void carmine_show(CicPciMem *s, const uint32_t *cfg);
+
+static void gpu_irq(void *o)
+{
+    CicPciMem *s = o;
+    s->regs[0x400000 >> 2] |= 0x800;        /* list done: the driver's ISR wakes up whoever waits for the chip */
+    carmine_irq_update(s);
+}
+
+static void *gpu_main(void *o)
+{
+    CicPciMem *s = o;
+    rcu_register_thread();
+    for (;;) {
+        qemu_mutex_lock(&gpu.lock);
+        while (gpu.head == gpu.tail) {
+            qemu_cond_wait(&gpu.work, &gpu.lock);
+        }
+        GpuJob *j = &gpu.job[gpu.head % GPU_QUEUE];
+        qemu_mutex_unlock(&gpu.lock);
+        if (j->show) {
+            carmine_show(s, j->cfg);
+        } else {
+            bool irq;
+            WITH_RCU_READ_LOCK_GUARD() {
+                irq = carmine_exec(s->vram, j->w, j->n, carmine_gpu_dirty, s);
+            }
+            if (irq) {
+                qemu_bh_schedule(gpu.irq_bh);
+            }
+        }
+        qemu_mutex_lock(&gpu.lock);
+        gpu.head++;
+        qemu_cond_signal(&gpu.room);
+        qemu_mutex_unlock(&gpu.lock);
+    }
+    return NULL;
+}
+
+static void gpu_start(CicPciMem *s)
+{
+    qemu_mutex_init(&gpu.lock);
+    qemu_cond_init(&gpu.work);
+    qemu_cond_init(&gpu.room);
+    for (int i = 0; i < GPU_QUEUE; i++) {
+        gpu.job[i].w = g_new(uint32_t, GPU_LIST_MAX);
+    }
+    gpu.irq_bh = qemu_bh_new(gpu_irq, s);
+    qemu_thread_create(&gpu.thread, "carmine", gpu_main, s, QEMU_THREAD_DETACHED);
+    gpu.running = true;
+}
+
+/* wait = false: give up if the queue is full */
+static GpuJob *gpu_get(bool wait)
+{
+    qemu_mutex_lock(&gpu.lock);
+    while (gpu.tail - gpu.head >= GPU_QUEUE) {
+        if (!wait) {
+            qemu_mutex_unlock(&gpu.lock);
+            return NULL;
+        }
+        qemu_cond_wait(&gpu.room, &gpu.lock);
+    }
+    qemu_mutex_unlock(&gpu.lock);
+    return &gpu.job[gpu.tail % GPU_QUEUE];   /* only the holder of the global lock adds jobs */
+}
+
+static void gpu_put(void)
+{
+    qemu_mutex_lock(&gpu.lock);
+    gpu.tail++;
+    qemu_cond_signal(&gpu.work);
+    qemu_mutex_unlock(&gpu.lock);
+}
+
 static void carmine_cmd_word(CicPciMem *s, uint32_t w)
 {
     cfifo.w[cfifo.n++] = w;
-    if ((cfifo.w[0] >> 24) == 0x34 && cfifo.n == 3) {
-        uint32_t addr = cfifo.w[1];
-        if (s->vram && addr + 4 <= 0x8000000) {
-            stl_le_p(s->vram + addr, cfifo.w[2]);
+    if ((cfifo.w[0] >> 24) != 0x34) {
+        qemu_log_mask(LOG_UNIMP, "carmine: cmd %08x\n", cfifo.w[0]);
+        cfifo.n = 0;
+    } else if (cfifo.n == 3) {                /* run a display list: 0x34000000, address in the video memory, number of words */
+        uint32_t addr = cfifo.w[1], n = cfifo.w[2];
+        cfifo.n = 0;
+        if (!gpu.running || n > GPU_LIST_MAX || addr + (uint64_t)n * 4 > 0x8000000) {
+            qemu_log_mask(LOG_UNIMP, "carmine: bad display list %08x +%u\n", addr, n);
+            gpu_irq(s);
+            return;
         }
-        s->regs[0x400000 >> 2] |= 0x800;          /* sync concluído (IRQ 0x800: o ISR do driver acorda o wait_idle) */
-        carmine_irq_update(s);
-        cfifo.n = 0;
-    } else if ((cfifo.w[0] >> 24) != 0x34 || cfifo.n >= 4) {
-        qemu_log_mask(LOG_UNIMP, "carmine: cmd %08x (+%d)\n", cfifo.w[0], cfifo.n - 1);
-        cfifo.n = 0;
+        GpuJob *j = gpu_get(true);
+        j->show = false;
+        j->n = n;
+        memcpy(j->w, s->vram + addr, n * 4);
+        gpu_put();
     }
 }
 
@@ -587,23 +701,27 @@ static const MemoryRegionOps carmine_ops = {
 static uint32_t cfb[CFB_W * CFB_H];
 static uint32_t cfb_seq;
 
-static void carmine_compose(CicPciMem *s)
+static void carmine_layers(CicPciMem *s, uint32_t *cfg)
 {
     static const uint32_t mode_reg[6] = { 0x20, 0x30, 0x40, 0x58, 0x70, 0x88 };
     static const uint32_t org_reg[6] = { 0x24, 0x34, 0x44, 0x5c, 0x74, 0x8c };
-    /* só recompõe se a configuração das camadas mudou ou se a VRAM de alguma camada ligada foi escrita (dirty log VGA): a composição
-       roda com o lock global e, feita a cada atualização, atrasava o guest */
-    static uint32_t last_cfg[18];
-    uint32_t cfg[18];
-    bool dirty = false;
     for (int n = 0; n < 6; n++) {
         cfg[n * 3] = s->regs[(0x100110 + 0x10 * n) >> 2];
         cfg[n * 3 + 1] = s->regs[(0x100000 + mode_reg[n]) >> 2];
         cfg[n * 3 + 2] = s->regs[(0x100000 + org_reg[n]) >> 2];
     }
+}
+
+/* once per vertical sync, with the global lock: asks for a new picture if the layers or their video memory changed (VGA dirty log) */
+static void carmine_scanout(CicPciMem *s)
+{
+    static uint32_t last_cfg[18];
+    static bool pending;
+    uint32_t cfg[18];
+    carmine_layers(s, cfg);
     if (memcmp(cfg, last_cfg, sizeof(cfg)) != 0) {
         memcpy(last_cfg, cfg, sizeof(cfg));
-        dirty = true;
+        pending = true;
     }
     if (memory_region_is_ram(&s->bar1)) {
         for (int n = 0; n < 6; n++) {
@@ -611,17 +729,30 @@ static void carmine_compose(CicPciMem *s)
             if ((cfg[n * 3] & 0x80000000) && ls && b && b + (uint64_t)ls * lh2 <= 0x8000000) {
                 DirtyBitmapSnapshot *snap = memory_region_snapshot_and_clear_dirty(&s->bar1, b, (hwaddr)ls * lh2, DIRTY_MEMORY_VGA);
                 if (memory_region_snapshot_get_dirty(&s->bar1, snap, b, (hwaddr)ls * lh2)) {
-                    dirty = true;
+                    pending = true;
                 }
                 g_free(snap);
             }
         }
     } else {
-        dirty = true;
+        pending = true;
     }
-    if (!dirty) {
-        return;
+    if (pending && gpu.running) {
+        GpuJob *j = gpu_get(false);
+        if (j) {
+            pending = false;
+            j->show = true;
+            memcpy(j->cfg, cfg, sizeof(cfg));
+            gpu_put();
+        }
     }
+}
+
+static void frame_write(void);
+
+/* in the thread of the chip */
+static void carmine_show(CicPciMem *s, const uint32_t *cfg)
+{
     memset(cfb, 0, sizeof(cfb));
     for (int n = 0; n < 6; n++) {
         uint32_t ext = cfg[n * 3], mode = cfg[n * 3 + 1], base = cfg[n * 3 + 2];
@@ -651,6 +782,7 @@ static void carmine_compose(CicPciMem *s)
         }
     }
     cfb_seq++;
+    frame_write();
 }
 
 static bool carmine_gfx_update(void *opaque)
@@ -663,7 +795,6 @@ static bool carmine_gfx_update(void *opaque)
         ds = qemu_console_surface(s->con);
         shown = ~0u;
     }
-    carmine_compose(s);
     if (shown == cfb_seq) {
         return true;
     }
@@ -677,27 +808,27 @@ static bool carmine_gfx_update(void *opaque)
     return true;
 }
 
-/* arquivo de quadros do IDEmu (CIC_FRAME): no máximo ~30 quadros/s, só quando a imagem muda */
-static QEMUTimer *frame_timer;
+/* picture file of IDEmu (CIC_FRAME): at most one picture per vertical sync, only when it changed */
 static uint8_t *frame_map;
-static void carmine_frame_tick(void *o)
+static void frame_write(void)
 {
-    CicPciMem *s = o;
-    static uint32_t written = ~0u, out_seq;
-    carmine_compose(s);
-    if (frame_map && written != cfb_seq) {
-        written = cfb_seq;
-        uint8_t *p = frame_map + 32;
-        for (size_t i = 0; i < CFB_W * CFB_H; i++) {
-            uint32_t v = cfb[i];
-            p[0] = v >> 16; p[1] = v >> 8; p[2] = v;
-            p += 3;
-        }
-        uint32_t hdr[4] = { 0x52464449, ++out_seq, CFB_W, CFB_H };
-        smp_wmb();
-        memcpy(frame_map, hdr, sizeof(hdr));
+    static uint32_t seq;
+    if (!frame_map) {
+        return;
     }
-    timer_mod(frame_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 33);
+    uint32_t *h = (uint32_t *)frame_map;
+    uint8_t *p = frame_map + 32;
+    seq++;
+    qatomic_set(&h[4], seq);                 /* busy: a reader that copies now must try again */
+    smp_wmb();
+    for (size_t i = 0; i < CFB_W * CFB_H; i++) {
+        uint32_t v = cfb[i];
+        p[0] = v >> 16; p[1] = v >> 8; p[2] = v;
+        p += 3;
+    }
+    smp_wmb();
+    h[0] = 0x52464449; h[2] = CFB_W; h[3] = CFB_H;
+    qatomic_set(&h[1], seq);
 }
 
 #ifdef _WIN32
@@ -760,8 +891,6 @@ static void carmine_frame_init(CicPciMem *s)
         return;
     }
 #endif
-    frame_timer = timer_new_ms(QEMU_CLOCK_REALTIME, carmine_frame_tick, s);
-    timer_mod(frame_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 100);
 }
 
 static const GraphicHwOps carmine_gfx_ops = { .gfx_update = carmine_gfx_update };
@@ -770,6 +899,7 @@ static void carmine_vsync_tick(void *o)
 {
     CicPciMem *s = o;
     s->regs[0x400000 >> 2] |= 0x4;                   /* vsync do display principal (~60 Hz) */
+    carmine_scanout(s);
     carmine_irq_update(s);
     timer_mod(carmine_vsync_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
 }
@@ -825,6 +955,7 @@ static void carmine_realize(PCIDevice *d, Error **errp)
     }
     s->con = qemu_graphic_console_create(DEVICE(d), 0, &carmine_gfx_ops, s);
     carmine_frame_init(s);
+    gpu_start(s);
     memory_region_init_io(&s->bar0, OBJECT(d), &carmine_ops, s, "carmine-regs", 0x800000);
     pci_register_bar(d, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->bar1);
     pci_register_bar(d, 3, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->bar0);

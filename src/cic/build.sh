@@ -12,8 +12,9 @@ PY=${CIC_PYTHON:-python3}
 command -v "$PY" >/dev/null 2>&1 || PY=python
 # sed -i portátil (BSD/macOS exige sufixo separado, GNU/Linux não aceita '' separado): grava um .bak e o apaga
 sedi() { sed -i.idemu-bak "$@" && rm -f "${@: -1}.idemu-bak"; }
-cp "$H"/cic.c "$H"/cic_soc.c "$H"/cic_scif.c "$H"/cic_pci.c "$H"/cic.h "$Q/hw/sh4/"
-grep -q CONFIG_CIC "$Q/hw/sh4/meson.build" || sedi "s|^hw_arch += {'sh4': sh4_ss}|sh4_ss.add(when: 'CONFIG_CIC', if_true: files('cic.c', 'cic_soc.c', 'cic_scif.c', 'cic_pci.c'))\nhw_arch += {'sh4': sh4_ss}|" "$Q/hw/sh4/meson.build"
+cp "$H"/cic.c "$H"/cic_soc.c "$H"/cic_scif.c "$H"/cic_pci.c "$H"/cic_carmine.c "$H"/cic.h "$H"/cic_carmine.h "$Q/hw/sh4/"
+grep -q CONFIG_CIC "$Q/hw/sh4/meson.build" || sedi "s|^hw_arch += {'sh4': sh4_ss}|sh4_ss.add(when: 'CONFIG_CIC', if_true: files('cic.c', 'cic_soc.c', 'cic_scif.c', 'cic_pci.c', 'cic_carmine.c'))\nhw_arch += {'sh4': sh4_ss}|" "$Q/hw/sh4/meson.build"
+grep -q cic_carmine.c "$Q/hw/sh4/meson.build" || sedi "s|'cic_pci.c'))|'cic_pci.c', 'cic_carmine.c'))|" "$Q/hw/sh4/meson.build"     # tree patched before the drawing engine existed
 grep -q "config CIC" "$Q/hw/sh4/Kconfig" || cat >> "$Q/hw/sh4/Kconfig" <<'EOK'
 
 config CIC
@@ -144,6 +145,222 @@ s = s.replace("        case 0x80: /* Erase */\n        case 0x90: /* Autoselect 
               "        case 0xC0: /* cic: PPB */\n            pfl->cmd = 0xC0; pfl->wcycle = 0; pfl->ppb_exit = 0;\n            return;\n        case 0x80: /* Erase */\n        case 0x90: /* Autoselect */\n        case 0xA0: /* Program */\n            pfl->cmd = cmd;\n            trace_pflash_write_start(pfl->name, cmd);\n            break;", 1)
 open(p, 'w', encoding='utf-8', newline='').write(s)
 EOP
+# fast TLB (docs/CIC.md): replacing a UTLB/ITLB entry no longer flushes QEMU's own TLB, and common misses are refilled without an exception.
+# CIC_TLB=0 at run time = original behavior
+grep -q "cic: fast TLB" "$Q/target/sh4/helper.c" || "$PY" - "$Q/target/sh4/helper.c" <<'EOP'
+import re, sys
+p = sys.argv[1]; s = open(p, encoding='utf-8', newline='').read()
+if 'void cpu_load_tlb(' not in s:
+    sys.exit('fast TLB: no SH-4 TLB code in ' + p if s.count('\n') > 100 else 0)          # short file = the stub tree of tests/test_win_cic.py
+def sub(old, new, n=1):
+    global s
+    assert s.count(old) >= 1, 'pattern not found: ' + old[:60]
+    s = s.replace(old, new, n) if n else s.replace(old, new)
+
+# every page flush of this file: only the two MMU modes SH-4 has (QEMU flushes all 22 otherwise)
+s = re.sub(r'tlb_flush_page\(', 'cic_flush_page(', s)
+sub("/* Find the corresponding entry in the right TLB", '''/*
+ * cic: fast TLB. Replacing a UTLB/ITLB entry does not drop the translation from QEMU's own TLB: the guest then behaves like a CPU with a
+ * larger TLB, which software can only notice by getting fewer misses. What must still work is invalidation. QNX always reads the TLB arrays by
+ * index first (or uses MMUCR.TI, or changes the ASID, which already flush everything), so the first access to an array after a replacement
+ * drops everything QEMU kept. CIC_TLB=0 restores the original behavior.
+ */
+#define CIC_MMU_MODES 3          /* 0 = privileged, 1 = user */
+static bool cic_tlb_stale;       /* QEMU may hold translations that are no longer in the UTLB/ITLB */
+static uint32_t cic_miss_page = 1;      /* page of the last TLB miss exception (1 = none) */
+
+static bool cic_fast_tlb(void)
+{
+    static int on = -1;
+    if (unlikely(on < 0)) {
+        const char *e = getenv("CIC_TLB");
+        on = !e || atoi(e) != 0;
+    }
+    return on;
+}
+
+static void cic_flush_page(CPUState *cs, vaddr addr)
+{
+    if (cic_fast_tlb()) {
+        tlb_flush_page_by_mmuidx(cs, addr, CIC_MMU_MODES);
+    } else {
+        tlb_flush_page(cs, addr);
+    }
+}
+
+/* a valid entry is being replaced by another page */
+static void cic_evict_page(CPUState *cs, vaddr addr)
+{
+    if (cic_fast_tlb()) {
+        cic_tlb_stale = true;
+    } else {
+        cic_flush_page(cs, addr);
+    }
+}
+
+/* the guest looks at or edits the TLB arrays */
+static void cic_tlb_sync(CPUSH4State *env)
+{
+    if (cic_tlb_stale) {
+        cic_tlb_stale = false;
+        tlb_flush(env_cpu(env));
+    }
+}
+
+/* Find the corresponding entry in the right TLB''')
+sub("    if (ientry->v) {\n        cic_flush_page(", "    if (ientry->v) {\n        cic_evict_page(")
+sub('''        vaddr address = entry->vpn << 10;
+        cic_flush_page(cs, address);
+    }
+
+    /* Take values''', '''        vaddr address = entry->vpn << 10;
+        cic_evict_page(cs, address);
+    }
+    if (cic_fast_tlb()) {
+        /* loaded without a miss on that page: QEMU may still hold its previous translation */
+        uint32_t page = (cpu_pteh_vpn(env->pteh) << 10) & TARGET_PAGE_MASK;
+        if (page != cic_miss_page) {
+            cic_flush_page(cs, page);
+        }
+        cic_miss_page = 1;
+    }
+
+    /* Take values''')
+sub("    tlb_flush(env_cpu(s));\n}", "    cic_tlb_stale = false;\n    tlb_flush(env_cpu(s));\n}")
+for f in ('uint32_t cpu_sh4_read_mmaped_itlb_addr', 'uint32_t cpu_sh4_read_mmaped_itlb_data', 'uint32_t cpu_sh4_read_mmaped_utlb_addr', 'uint32_t cpu_sh4_read_mmaped_utlb_data',
+          'void cpu_sh4_write_mmaped_itlb_addr', 'void cpu_sh4_write_mmaped_itlb_data', 'void cpu_sh4_write_mmaped_utlb_addr', 'void cpu_sh4_write_mmaped_utlb_data'):
+    i = s.index(f); j = s.index('\n{\n', i) + 3
+    # declarations first: the call goes before the first blank line after the opening brace
+    k = s.index('\n\n', j)
+    s = s[:k] + '\n\n    cic_tlb_sync(s);' + s[k:]
+sub('''    case MMU_ITLB_MISS:
+    case MMU_DTLB_MISS_READ:
+        cs->exception_index = 0x040;''', '''    case MMU_ITLB_MISS:
+    case MMU_DTLB_MISS_READ:
+        cic_miss_page = address & TARGET_PAGE_MASK;
+        cs->exception_index = 0x040;''')
+sub('''    case MMU_DTLB_MISS_WRITE:
+        cs->exception_index = 0x060;''', '''    case MMU_DTLB_MISS_WRITE:
+        cic_miss_page = address & TARGET_PAGE_MASK;
+        cs->exception_index = 0x060;''')
+sub("bool superh_cpu_tlb_fill(CPUState *cs,", '''/*
+ * cic: TLB refill without an exception. The miss handler of this QNX kernel only copies an entry of a two-level page table to the UTLB. The
+ * same is done here, with the same effect on PTEH, PTEL, TEA and MMUCR.URC. It is used only if the code at VBR + 0x400 is exactly that handler;
+ * an empty or invalid entry still raises the exception, and the kernel takes its slow path.
+ */
+#define CIC_MISS_WORDS 37         /* instructions; five constants follow at +0x64, +0x68, +0x6c, +0x74 and +0x78 */
+#define CIC_MISS_SHA256 "60469ee71fd7aa62c25d0d467889521c19cd818d4b3a227c0d6fec6cb9fdcacd"
+
+static bool cic_known_miss_handler(CPUSH4State *env)
+{
+    static uint32_t checked_vbr;
+    static int good, tries;
+    uint32_t a = (env->vbr + 0x400) & 0x1fffffff;
+    if (env->vbr == checked_vbr && (good || tries > 1000)) {
+        return good;
+    }
+    if (env->vbr != checked_vbr) {
+        tries = 0;
+    }
+    checked_vbr = env->vbr;
+    tries++;                    /* the kernel copies its handlers after setting VBR */
+    good = 0;
+    if ((env->vbr >> 30) != 2) {
+        return false;
+    }
+    static const uint8_t lit[] = { 0x64, 0x68, 0x6c, 0x74, 0x78 };
+    uint8_t buf[CIC_MISS_WORDS * 2 + sizeof(lit) * 4];
+    address_space_read(&address_space_memory, a, MEMTXATTRS_UNSPECIFIED, buf, CIC_MISS_WORDS * 2);
+    for (int i = 0; i < ARRAY_SIZE(lit); i++) {
+        address_space_read(&address_space_memory, a + lit[i], MEMTXATTRS_UNSPECIFIED, buf + CIC_MISS_WORDS * 2 + i * 4, 4);
+    }
+    g_autofree char *sum = g_compute_checksum_for_data(G_CHECKSUM_SHA256, buf, sizeof(buf));
+    good = strcmp(sum, CIC_MISS_SHA256) == 0;
+    return good;
+}
+
+static bool cic_walk(CPUSH4State *env, uint32_t address)
+{
+    uint32_t l1, pte;
+    if (!cic_fast_tlb() || (env->ttb >> 30) != 2 || !cic_known_miss_handler(env)) {
+        return false;
+    }
+    l1 = address_space_ldl_le(&address_space_memory, (env->ttb + (address >> 22) * 4) & 0x1fffffff, MEMTXATTRS_UNSPECIFIED, NULL);
+    if ((l1 >> 30) != 2) {
+        return false;
+    }
+    pte = address_space_ldl_le(&address_space_memory, (l1 + ((address & 0x3ff000) >> 10)) & 0x1fffffff, MEMTXATTRS_UNSPECIFIED, NULL);
+    if (!(pte & 0x100)) {
+        return false;
+    }
+    env->pteh = (env->pteh & PTEH_ASID_MASK) | (address & PTEH_VPN_MASK);
+    env->tea = address;
+    if (env->pteh >= 0xd0000000) {
+        env->mmucr &= 0xffff03ff;
+    }
+    env->ptel = pte;
+    cic_miss_page = address & TARGET_PAGE_MASK;
+    cpu_load_tlb(env);
+    return true;
+}
+
+bool superh_cpu_tlb_fill(CPUState *cs,''')
+sub("    ret = get_physical_address(env, &physical, &prot, address, access_type);\n\n    if (ret == MMU_OK) {", '''    ret = get_physical_address(env, &physical, &prot, address, access_type);
+    if ((ret == MMU_DTLB_MISS_READ || ret == MMU_DTLB_MISS_WRITE || ret == MMU_ITLB_MISS) && cic_walk(env, address)) {
+        ret = get_physical_address(env, &physical, &prot, address, access_type);
+    }
+
+    if (ret == MMU_OK) {''')
+if '#include "system/address-spaces.h"' not in s:
+    sub('#include "cpu.h"\n', '#include "cpu.h"\n#include "system/address-spaces.h"\n#include "system/memory.h"\n')
+open(p, 'w', encoding='utf-8', newline='').write(s)
+EOP
+# timer ticks: acknowledging one no longer restarts the counter, and late ones are not lost (the QNX clock ran at about 2/3 of real time)
+if [ -f "$Q/hw/timer/sh_timer.c" ] && ! grep -q "cic: timer ticks" "$Q/hw/timer/sh_timer.c"; then "$PY" - "$Q/hw/timer/sh_timer.c" <<'EOP'
+import sys
+p = sys.argv[1]; s = open(p, encoding='utf-8', newline='').read()
+def sub(old, new):
+    global s
+    assert s.count(old) == 1, 'pattern not found: ' + old[:60]
+    s = s.replace(old, new)
+sub("    int enabled;\n    qemu_irq irq;\n} SHTimerState;", '''    int enabled;
+    int missed;         /* cic: ticks that came while the previous one was not acknowledged yet */
+    qemu_irq irq;
+} SHTimerState;
+
+/*
+ * cic: timer ticks. Acknowledging an interrupt (writing TCR with UNF = 0) used to stop and restart the counter, and a tick that came before the
+ * previous one was acknowledged was lost. The QNX clock counts these ticks, so it ran at about 2/3 of real time. Now the counter keeps running
+ * and late ticks are delivered one after the other. The limit covers a host that was suspended.
+ */
+#define CIC_MAX_MISSED 250''')
+sub("    case OFFSET_TCR:\n        ptimer_transaction_begin(s->timer);\n", '''    case OFFSET_TCR:
+        if (s->enabled && ((value ^ s->tcr) & (TIMER_TCR_TPSC | TIMER_TCR_CKEG)) == 0) {
+            /* same clock: only flags and the interrupt enable change */
+            if ((value & TIMER_TCR_UNF) == 0) {
+                s->int_level = 0;
+            }
+            s->tcr = value & ~(TIMER_TCR_UNF | TIMER_TCR_ICPF);
+            sh_timer_update(s);
+            if (!s->int_level && s->missed > 0) {
+                s->missed--;
+                s->int_level = 1;
+                sh_timer_update(s);
+            }
+            return;
+        }
+        s->missed = 0;
+        ptimer_transaction_begin(s->timer);
+''')
+sub("    SHTimerState *s = opaque;\n    s->int_level = s->enabled;\n", '''    SHTimerState *s = opaque;
+    if (s->enabled && s->int_level && (s->tcr & TIMER_TCR_UNIE) && s->missed < CIC_MAX_MISSED) {
+        s->missed++;
+    }
+    s->int_level = s->enabled;
+''')
+open(p, 'w', encoding='utf-8', newline='').write(s)
+EOP
+fi
 # CIC_PATCH_ONLY=1: só aplica os patches na árvore (o build-sh4-windows.sh precisa deles antes do configure)
 [ -n "${CIC_PATCH_ONLY:-}" ] && exit 0
 cd "$B" && ninja qemu-system-sh4$EXE

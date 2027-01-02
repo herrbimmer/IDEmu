@@ -16,7 +16,7 @@ No emulador o MOST não existe (dev-mlb sem hardware); então os telegramas MTP 
   r4 = tamanho, op 4 = byte r5 no deslocamento r4, op 5 = fim), que os repassa ao IDEmu (CIC_OUTPUT): é assim que o controlador virtual
   responde, por exemplo, ao RotaryEncoderConfig.Set do HMI.
 """
-import struct
+import os, struct
 
 ANCHOR_VA = 0x08d086e8                       # laço da thread receptora (CSvcMTPHandler)
 ANCHOR = bytes.fromhex('862f962fa62fb62fc62fd62fe62f224f56c756dc0c3cfc7f436b55d455d10301')
@@ -187,10 +187,41 @@ def patch_ifs2(data):
     return bytes(b)
 
 
+# Drawing of the HmiMain (008_090_002).
+# CPeer::startAnimationTimer: "mov #30,r1" = period of the animation timer in ms, about 30 pictures per second. That is what the car does and stays
+# the default. CPeer::onAnimationTimer moves everything by the time that really passed, so a shorter period only adds pictures in between: with
+# 15 ms (CIC_FPS=60) there is one for every vertical sync.
+ANIM_VA = 0x08ac68ec
+ANIM_MS = {'30': 30, '60': 15}
+# The HMI blends images in two passes, RGB and alpha only. The mode of the alpha pass is SRC_1/DST_1mM1 (0x06); libffb ignores the plane mask, so
+# software drawing needs SRC_M1 (0x01) there, see CIC_HMISRCM1 in run.py. {address of the mode: value as stored}
+ALPHA_PASS = {0x08aedef0: '020%d0400', 0x08aee3d4: '020%d0500', 0x08aee738: '020%d0100'}
+
+
+def anim_ms():
+    """Period of the animation timer for CIC_FPS: 30 (default, as in the car) or 60 pictures per second. Anything else counts as 30."""
+    return ANIM_MS.get(os.environ.get('CIC_FPS', '').strip(), ANIM_MS['30'])
+
+
+def patch_drawing(data, sw):
+    """IFS2 with the animation period and the alpha pass for software (sw) or hardware drawing. Unknown code is left alone."""
+    o = data.find(ANCHOR)
+    off = lambda va: o + (va - ANCHOR_VA)
+    b = bytearray(data)
+    a = off(ANIM_VA)
+    if o >= 0 and a >= 0 and data[a + 1:a + 2] == b'\xe1' and data[a + 2:a + 6] == bytes.fromhex('122f111f'):      # mov #n,r1; mov.l r1,@r15; mov.l r1,@(4,r15)
+        b[a] = anim_ms()
+        for va, pat in ALPHA_PASS.items():
+            p = off(va)
+            assert data[p:p + 4].hex() in (pat % 6, pat % 1), 'HmiMain: alpha pass not found at %x' % va
+            b[p:p + 4] = bytes.fromhex(pat % (1 if sw else 6))
+    return bytes(b)
+
+
 IFS2_OFF, IFS2_LEN = 0x740000, 73662464     # segmento IFS2 na flash NOR (run.FLASH_SEGS)
 
 
-def patch_flash_file(path):
+def patch_flash_file(path, sw=None):
     """aplica o patch numa flash.img já montada (idempotente; atualiza o stub se ele mudou). Devolve 'ok' (já tinha), 'patched' ou levanta erro."""
     with open(path, 'r+b') as f:
         f.seek(IFS2_OFF)
@@ -207,6 +238,8 @@ def patch_flash_file(path):
             b[c:c + len(code)] = code
             struct.pack_into('<I', b, off(TXLIT_VA), (tx - TXLIT_BASE) & 0xffffffff)
             new = patch_flexgps(bytes(b))             # imagens montadas antes do patch do GPS
+        if sw is not None:
+            new = patch_drawing(new, sw)
         if new == data:
             return 'ok'
         f.seek(IFS2_OFF)

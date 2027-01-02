@@ -313,12 +313,34 @@ def proc_info(pids):
 _JOB = None
 
 
+def honor_timer_resolution(proc):
+    """Windows 11 ignores timeBeginPeriod() of processes it considers hidden, so the 1 ms guest tick of QEMU fires only every ~15.6 ms and the
+    guest runs far too slowly. Opts the process out of that throttling. Returns True if Windows accepted it. Never raises."""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class THROTTLING(ctypes.Structure):
+            _fields_ = [('Version', wintypes.ULONG), ('ControlMask', wintypes.ULONG), ('StateMask', wintypes.ULONG)]
+        k32 = ctypes.windll.kernel32
+        for mask in (0x1 | 0x4, 0x1):           # EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION; Windows 10 only knows the first one
+            st = THROTTLING(1, mask, 0)
+            if k32.SetProcessInformation(wintypes.HANDLE(int(proc._handle)), 4, ctypes.byref(st), ctypes.sizeof(st)):      # 4 = ProcessPowerThrottling
+                return bool(mask & 0x4)
+    except Exception:
+        pass
+    return False
+
+
 def adopt_child(proc):
     """Windows: coloca o processo num job object com KILL_ON_JOB_CLOSE, então ele morre quando o servidor do IDEmu morre (janela fechada à força,
     kill...). Nos outros sistemas não faz nada. Nunca levanta."""
     global _JOB
     if not IS_WIN:
         return
+    honor_timer_resolution(proc)
     try:
         import ctypes
         from ctypes import wintypes

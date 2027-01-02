@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -154,6 +155,17 @@ class ServerDispatchTest(unittest.TestCase):
             self.assertEqual(self.server.native_pick('folder', 'x', None), '/Users/me/pasta/')
             p.assert_not_called()
             self.assertEqual(run.call_args[0][0][0], 'osascript')
+
+
+class TimerResolutionTest(unittest.TestCase):
+    def test_never_raises(self):
+        p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)
+        try:
+            r = hostos.honor_timer_resolution(p)
+            if not hostos.IS_WIN: self.assertFalse(r)            # Windows 11: True; Windows 10 only accepts a part of it
+        finally:
+            p.communicate(b'\n')
+        self.assertFalse(hostos.honor_timer_resolution(object()))
 
 
 if __name__ == '__main__':

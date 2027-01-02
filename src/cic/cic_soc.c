@@ -9,6 +9,7 @@
 #include "hw/core/qdev-properties-system.h"
 #include "hw/misc/unimp.h"
 #include "system/system.h"
+#include "system/address-spaces.h"
 #include "hw/sh4/sh_intc.h"
 #include "hw/timer/tmu012.h"
 #include "cic.h"
@@ -121,6 +122,74 @@ static DeviceState *cic_scif(MemoryRegion *sysmem, hwaddr base, int idx,
     return dev;
 }
 
+/* ------------------------------------------------------------------ DMAC (0xFC808000 channels 0-5, 0xFCC08000 channels 6-11)
+ * Memory to memory only, no interrupt: the whole block is copied when the channel starts. devg-carmine moves display lists and images with it. */
+typedef struct { uint32_t r[0x100 / 4]; } CicDmac;
+static CicDmac dmac[2];
+
+static uint64_t dmac_read(void *o, hwaddr a, unsigned size)
+{
+    CicDmac *d = o;
+    return d->r[a >> 2] >> ((a & 3) * 8);
+}
+
+static void dmac_copy(uint32_t src, uint32_t dst, uint64_t len, uint32_t chcr, unsigned unit)
+{
+    static uint8_t buf[65536];
+    int sm = (chcr >> 12) & 3, dm = (chcr >> 14) & 3;          /* 0 = fixed, 1 = up, 2 = down */
+    if (sm == 1 && dm == 1) {
+        while (len) {
+            uint64_t n = MIN(len, sizeof(buf));
+            address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, buf, n);
+            address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, buf, n);
+            src += n; dst += n; len -= n;
+        }
+        return;
+    }
+    for (; len; len -= unit) {
+        address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, buf, unit);
+        address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, buf, unit);
+        src += sm == 1 ? unit : sm == 2 ? -unit : 0;
+        dst += dm == 1 ? unit : dm == 2 ? -unit : 0;
+    }
+}
+
+static void dmac_write(void *o, hwaddr a, uint64_t v, unsigned size)
+{
+    CicDmac *d = o;
+    static const int8_t shift[16] = { 0, 1, 2, 4, 5, -1, -1, 3, -1, -1, -1, 5, -1, -1, -1, -1 };
+    d->r[a >> 2] = v;
+    unsigned off = a & 0xff;
+    bool chan = (off >= 0x20 && off < 0x60) || (off >= 0x70 && off < 0x90);
+    if (chan && (off & 0xc) == 0xc && (v & 3) == 1) {
+        uint32_t *c = &d->r[(off & 0xf0) >> 2];
+        unsigned ts = ((v >> 3) & 3) | ((v >> 18) & 0xc);
+        int sh = shift[ts];
+        if (sh >= 0) {
+            uint64_t len = (uint64_t)(c[2] & 0xffffff) << sh;
+            dmac_copy(c[0], c[1], len, v, 1u << sh);
+            c[0] += len; c[1] += len; c[2] = 0;
+            c[3] |= 2;          /* TE */
+        } else {
+            qemu_log_mask(LOG_UNIMP, "dmac: transfer size %u not supported (chcr %08x)\n", ts, (unsigned)v);
+        }
+    }
+}
+
+static const MemoryRegionOps dmac_ops = {
+    .read = dmac_read, .write = dmac_write, .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 2, .max_access_size = 4 },
+};
+
+static void dmac_init(void)
+{
+    static MemoryRegion mr[2];
+    for (int i = 0; i < 2; i++) {
+        memory_region_init_io(&mr[i], NULL, &dmac_ops, &dmac[i], "sh7785-dmac", 0x100);
+        cic_map_dual(&mr[i], i ? 0xfcc08000 : 0xfc808000);
+    }
+}
+
 void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine)
 {
     MemoryRegion *rootmem = sysmem;
@@ -133,6 +202,8 @@ void cic_soc_init(MemoryRegion *sysmem, SuperHCPU *cpu, MachineState *machine)
 
     /* periféricos on-chip só existem em P4 (0xE0000000+): contêiner próprio exposto por um alias */
     sysmem = cic_oc;
+
+    dmac_init();
 
     sh_intc_init(sysmem, &intc, NR_SOURCES, NULL, 0, _INTC_ARRAY(prio_registers));
     sh_intc_register_sources(&intc, _INTC_ARRAY(vectors), _INTC_ARRAY(groups));
