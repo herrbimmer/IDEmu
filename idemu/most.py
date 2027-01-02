@@ -205,6 +205,8 @@ class MostBridge(object):
         """Telegrama do HMI/MSS para um dos FBlocks que registramos."""
         k = (m.fblock, m.inst, m.func, m.op)
         self.counts[k] = self.counts.get(k, 0) + 1
+        if m.fblock == 0xDA and self.car is not None:
+            self.car.map_watch(m)
         if m.func != 1:
             import time as _t
             sk = (m.fblock, m.inst, m.func); old = self.seen.get(sk)
@@ -386,6 +388,7 @@ class MostCar(object):
         self.map = None
         self._map_scale = 2
         self._map_vals = {}
+        self._map_watched = None
         self.avg_speed = 0.0
         self.avg_cons = 0.0
         self.trip_start = None         # início da viagem do computador de bordo (epoch); fixado no primeiro Status com o CAN ligado
@@ -481,6 +484,19 @@ class MostCar(object):
     MAPCTL = {0x200: bytes(8) + _st.pack('>II', 1440, 540), 0x201: b'\x01', 0x221: b'\x00', 0x222: b'\x00', 0xc21: b'\x01', 0xcd2: bytes(8) + _st.pack('>II', 1440, 540), 0x813: b'\x00'}
     MAP_EDITABLE = (0x200, 0x201, 0x220, 0x221, 0x222, 0xc21, 0xcd2)
 
+    def map_watch(self, m):
+        """CMC_Appearance (0x230): com o anel do mapa interativo na tela fica ligado o bit 0x08 do segundo byte ou o 0x80 do terceiro (007_051: 00000000 = mapa normal,
+        00008000 = mapa interativo só com o anel, 00088000 e 00880000 = menu aberto ao lado do anel). Só observa: a resposta ao HMI não muda. CMC_MapScroll (0x223): u8 direção (24 passos no sentido
+        horário: 00 = cima, 06 = direita, 0c = baixo, 12 = esquerda; ff = parar) | u16 velocidade."""
+        if m.inst != 1 or m.op != MostMessage.OP_SET or m.func not in (0x223, 0x230) or (m.func, m.data) == self._map_watched:
+            return
+        self._map_watched = (m.func, m.data)
+        self.bridge.link.log('ponte25 mapa <- %03x op=%d %s' % (m.func, m.op, m.data.hex()))
+        if m.func == 0x230 and len(m.data) >= 3 and self.map is not None:
+            self.map.set_ring(m.data[1] & 0x08 or m.data[2] & 0x80)
+        elif m.func == 0x223 and len(m.data) >= 3 and self.map is not None:
+            self.map.scroll(m.data[0], _st.unpack('>H', m.data[1:3])[0])
+
     def map_set(self, inst, fkt, op, data):
         """Set/SetGet do HMI numa propriedade de MapControl. Devolve True se a função é conhecida."""
         if inst != 1 or op not in (MostMessage.OP_SET, 2) or fkt not in self.MAP_EDITABLE:
@@ -492,6 +508,10 @@ class MostCar(object):
                 self.map.set(zoom=mapsvc.ZOOMS[min(data[0], len(mapsvc.ZOOMS) - 1)])
         elif fkt == 0x221 and data and self.map is not None:
             self.map.set(headup=data[0] != 0)
+        elif fkt == 0x222 and data and data[0] != 2 and self.map is not None:      # saiu do mapa interativo (modo 2)
+            self.map.follow_car()
+        elif fkt == 0xcd2 and len(data) >= 16 and self.map is not None:            # CMC_VisibleViewPort: u32 x | y | largura | altura
+            self.map.set_view(*_st.unpack('>II', data[8:16]))
         self._map_vals[fkt] = bytes(data)
         return True
 

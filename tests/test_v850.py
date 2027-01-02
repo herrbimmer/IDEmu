@@ -270,6 +270,43 @@ class V850Tests(unittest.TestCase):
         b.on_message(frame(most.MostMessage(0x2001, 0x2000, 0xDA, 1, 0x222, most.MostMessage.OP_GET)))     # Get sem dados: responde com o valor atual
         self.assertEqual((sent[-1].func, sent[-1].op, sent[-1].data, sent[-1].dst), (0x222, most.MostMessage.OP_STATUS, b'\x37', 0x2000))
 
+    def test_interactive_map_ring_moves_the_car(self):
+        # CMC_Appearance (0x230) avisa quando o anel do mapa interativo está na tela; o HMI continua sem resposta para 0x223 e 0x230, como antes
+        from idemu import most
+        lines, calls = [], []
+        class Link(object):
+            bridge_auto = False
+            def log(self, txt): lines.append(txt)
+            def send(self, chan, frame): pass
+        class Map(object):
+            ring = None
+            def set_ring(self, on): self.ring = bool(on)
+            def scroll(self, *a): calls.append(a)
+            def follow_car(self): calls.append('car')
+            def set_view(self, *a): calls.append(('view',) + a)
+        b = most.MostBridge(Link())
+        self.addCleanup(b.stop)
+        sent = []
+        b.send_most = sent.append
+        def say(fkt, data):
+            b.on_most(most.MostMessage(0x2001, 0x2000, 0xDA, 1, fkt, most.MostMessage.OP_SET, bytes.fromhex(data)))
+        say(0x230, '00880000')                            # sem serviço de mapa ainda: não quebra
+        b.car.map = Map()
+        for data, ring in (('00000000', False), ('00880000', True), ('00088000', True), ('00008000', True), ('00000000', False)):
+            say(0x230, data)
+            self.assertIs(b.car.map.ring, ring, data)
+        for data in ('000014', 'ff0000', '060014', 'ff0000', '060014', 'ff0000'):      # cima, direita, direita
+            say(0x223, data)
+        self.assertEqual(calls, [(0, 20), (255, 0), (6, 20), (255, 0), (6, 20), (255, 0)])
+        self.assertTrue(any('mapa <- 223 op=0 060014' in t for t in lines))
+        self.assertEqual(sent, [])
+        say(0x222, '02')
+        self.assertEqual(calls[-1], (255, 0))
+        say(0x222, '01')                                  # saiu do mapa interativo: volta a seguir o carro
+        self.assertEqual(calls[-1], 'car')
+        say(0xcd2, '00000000000000000000017a000001c2')    # tile da tela inicial
+        self.assertEqual(calls[-1], ('view', 378, 450))
+
     def test_nav_position_payload_layout(self):
         from idemu import most
         class Gps(object):
