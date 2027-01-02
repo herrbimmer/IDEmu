@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sobe o CIC em segundo plano: console QNX no socket /tmp/cic/ser1.sock (SCIF1), log do slog em ser0.txt (SCIF2) e GPS (NMEA) em ser0.sock (SCIF0).
 uso: run.py [start|stop]   — depois: console.py 'comando' ..."""
-import os, subprocess, sys, time, signal
+import os, struct, subprocess, sys, time, signal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bootinfo, efs
 HOME = os.path.expanduser('~')
@@ -47,6 +47,32 @@ srv-starter-QNX -c /etc/starter.cfg -vvv -g -u > /dev/null 2>&1 &
 FLASH_SEGS = [('swfl_000003a6.bin.008_090_002', [(0x280000, 4980736), (0x740000, 73662464), (0x4d80000, 33554432)]),
               ('swfl_00000417.bin.008_090_002', [(0x6d80000, 0x40000)])]
 
+# devg-carmine.so: (original, drawing functions of libffb stay). See CIC_SWDRAW
+DRAW_CTX = (bytes.fromhex('03e11638028b28d0ce0002290be11638028b26d0ce0002190fe11638028b24d0ce00031927e11638028b22d0ce00091937e11638028b20d0ce000d1933e11638028b1ed0ce000c191be11638028b1cd0ce0006191fe11638028b1ad0ce00071923e11638028b18d0ce0008192be11638028b16d0ce000a193be11638028b14d0ce000e1913e11638028b12d0ce00041900e0'),
+            bytes.fromhex('03e11638028b28d0ce0009000be11638028b26d0ce0009000fe11638028b24d0ce00090027e11638028b22d0ce00090037e11638028b20d0ce00090033e11638028b1ed0ce0009001be11638028b1cd0ce0009001fe11638028b1ad0ce00090023e11638028b18d0ce0009002be11638028b16d0ce0009003be11638028b14d0ce00090013e11638028b12d0ce00090000e0'))
+DRAW_CORE = (bytes.fromhex('0be11639028b30d0ce00021a0fe11639028b2ed0ce00031a13e11639028b2cd0ce00041a2fe11639028b2ad0ce000b1a43e11639048ba361407127d0ce0000113fe11639028b25d0ce000f1a27e11639028b23d0ce00091a2be11639028b21d0ce000a1a33e11639028b1fd0ce000c1a4be11639048ba36140711cd0ce0002114fe11639048ba361407119d0ce00031157e11639048ba361407116d0ce000511'),
+             bytes.fromhex('0be11639028b30d0ce0009000fe11639028b2ed0ce00090013e11639028b2cd0ce0009002fe11639028b2ad0ce00090043e11639048ba361407127d0ce0009003fe11639028b25d0ce00090027e11639028b23d0ce0009002be11639028b21d0ce00090033e11639028b1fd0ce0009004be11639048ba36140711cd0ce0009004fe11639048ba361407119d0ce00090057e11639048ba361407116d0ce000511'))
+
+def swdraw():
+    """CIC_SWDRAW: '0' (default) = the original driver draws with the emulated Carmine (src/cic/cic_carmine.c); '1' = libffb draws every pixel on the
+    emulated CPU, as before the drawing engine existed; 'ctx' / 'core' = only one of the two patches (debugging)."""
+    return os.environ.get('CIC_SWDRAW', '0')
+
+def patch_ifs_file(path, sw=None):
+    """Switches an existing ifs.bin to the drawing mode sw (default: CIC_SWDRAW), same bytes as prepare(). Returns True if something changed."""
+    with open(path, 'rb') as f: old = f.read()
+    sw = swdraw() if sw is None else sw; new = old
+    for (hw_code, sw_code), names in ((DRAW_CTX, ('1', 'ctx')), (DRAW_CORE, ('1', 'core'))):
+        want, other = (sw_code, hw_code) if sw in names else (hw_code, sw_code)
+        assert old.count(want) + old.count(other) == 1, 'devg-carmine.so: drawing functions not found in the IFS'
+        new = new.replace(other, want)
+    end, start = struct.unpack_from('<I', new, 28)[0], struct.unpack_from('<I', new, 32)[0]      # imagefs: its last 4 bytes are the checksum (bootinfo.py)
+    n = (end - start) // 4 - 1
+    new = bytearray(new); struct.pack_into('<I', new, end - 4, -sum(struct.unpack_from('<%dI' % n, new, start)) & 0xffffffff)
+    if new == old: return False
+    with open(path, 'r+b') as f: f.write(new)
+    return True
+
 def build_flash(path):
     """Imagem da NOR de 128 MB: segmentos dos pacotes nos endereços de flash (IFS, IFS2, EFS_RO, HMI)."""
     base = os.path.dirname(IFS)
@@ -64,7 +90,7 @@ def build_flash(path):
                         pat = bytes.fromhex('01e1962fa62f436ab62fe62f224f1224')
                         assert data.count(pat) >= 1, 'padrão do watchdog não achado no IFS2'
                         data = data.replace(pat, b'\x00' + pat[1:])          # Second e HmiMain (mesmo código de startup)
-                    if addr == 0x740000 and os.environ.get('CIC_HMISRCM1', '1') == '1':
+                    if addr == 0x740000 and os.environ.get('CIC_HMISRCM1', '1' if swdraw() == '1' else '0') == '1':
                         # HmiMain mistura imagens em duas passadas: RGB (planemask 0x00ffffff, modo 0x?0102 = SRC_M1/DST_1mM1) e só alpha
                         # (planemask 0xff000000, modo 0x?0602 = SRC_1/DST_1mM1). O libffb ignora o planemask e a 2ª passada vira, no RGB,
                         # src + dst*(1-As): onde a imagem tem branco transparente (0x00ffffff) satura em branco (retângulos brancos/laranja).
@@ -78,7 +104,7 @@ def build_flash(path):
                     if addr == 0x740000 and os.environ.get('CIC_HMIINPUT', '1') == '1':
                         # entrada do controlador iDrive: o HmiMain pede telegramas MTP ao QEMU (tools/cic/hmiinput.py, src/cic/cic.c)
                         import hmiinput
-                        data = hmiinput.patch_ifs2(data)
+                        data = hmiinput.patch_drawing(hmiinput.patch_ifs2(data), swdraw() == '1')
                     if addr == 0x4d80000:               # FFS3 original (EFS_RO) o devf não monta: vira o imagefs gerado
                         efs = os.environ.get('CIC_EFS_FLASH')
                         if efs:
@@ -141,13 +167,11 @@ def prepare(D, pkg=None, log=print):
         # o estado 23ecu (reset de ECU); com isso o Root nunca entra no modo 2 e o HMI não é mostrado. As duas chamadas viram nop.
         edits.append((bytes.fromhex('0cd50b41e3640bd1a3640b4106e5'), bytes.fromhex('0cd50b41e3640bd1a36409' '0006e5')))
         edits.append((bytes.fromhex('0cd193640b4107e5'), bytes.fromhex('0cd19364090007e5')))
-    sw = os.environ.get('CIC_SWDRAW', '1')
-    if sw in ('1', 'core', 'ctx'):
-        # sem o motor de desenho do Carmine (display lists) o devg-carmine.so passa a usar o renderizador por software do libffb:
-        # devg_get_contextfuncs e devg_get_corefuncs deixam de sobrescrever
-        # (com as funções do hardware) as entradas de desenho/atualização que o ffb já preencheu (mantém wait_idle, nlfuncs, isr, memória)
-        if sw in ('1', 'ctx'): edits.append((bytes.fromhex('03e11638028b28d0ce0002290be11638028b26d0ce0002190fe11638028b24d0ce00031927e11638028b22d0ce00091937e11638028b20d0ce000d1933e11638028b1ed0ce000c191be11638028b1cd0ce0006191fe11638028b1ad0ce00071923e11638028b18d0ce0008192be11638028b16d0ce000a193be11638028b14d0ce000e1913e11638028b12d0ce00041900e0'), bytes.fromhex('03e11638028b28d0ce0009000be11638028b26d0ce0009000fe11638028b24d0ce00090027e11638028b22d0ce00090037e11638028b20d0ce00090033e11638028b1ed0ce0009001be11638028b1cd0ce0009001fe11638028b1ad0ce00090023e11638028b18d0ce0009002be11638028b16d0ce0009003be11638028b14d0ce00090013e11638028b12d0ce00090000e0')))
-        if sw in ('1', 'core'): edits.append((bytes.fromhex('0be11639028b30d0ce00021a0fe11639028b2ed0ce00031a13e11639028b2cd0ce00041a2fe11639028b2ad0ce000b1a43e11639048ba361407127d0ce0000113fe11639028b25d0ce000f1a27e11639028b23d0ce00091a2be11639028b21d0ce000a1a33e11639028b1fd0ce000c1a4be11639048ba36140711cd0ce0002114fe11639048ba361407119d0ce00031157e11639048ba361407116d0ce000511'), bytes.fromhex('0be11639028b30d0ce0009000fe11639028b2ed0ce00090013e11639028b2cd0ce0009002fe11639028b2ad0ce00090043e11639048ba361407127d0ce0009003fe11639028b25d0ce00090027e11639028b23d0ce0009002be11639028b21d0ce00090033e11639028b1fd0ce0009004be11639048ba36140711cd0ce0009004fe11639048ba361407119d0ce00090057e11639048ba361407116d0ce000511')))
+    sw = swdraw()
+    # software drawing: devg_get_contextfuncs and devg_get_corefuncs of devg-carmine.so no longer replace the drawing functions of libffb with
+    # those of the chip (wait_idle, nlfuncs, isr and the memory manager stay)
+    if sw in ('1', 'ctx'): edits.append(DRAW_CTX)
+    if sw in ('1', 'core'): edits.append(DRAW_CORE)
     if os.environ.get('CIC_NOECURESET', '0') == '1':
         # depuração: executeReset() do CPSystemWrapper vira "rts" (o app segue vivo em vez de se desligar para o reset)
         old = bytes.fromhex('862f962f5369a62f636ab62f436bc62fe62f224f')
@@ -158,7 +182,7 @@ def prepare(D, pkg=None, log=print):
         old = bytes.fromhex('862f5368962f4369a62fff78e62f224f')
         edits.append((old, bytes.fromhex('0b000900') + old[4:]))
     edits.append((b'/bin/login\0login\0', b'/bin/ksh\0\0\0-ksh\0\0'))   # shell direto no console
-    edits.append((b'-q -L -C 8 -3 -o 0x00740000', b'-q -L -C 8 -D -o 0x00740000'))   # IFS2 sem DMA (o DMAC não existe)
+    edits.append((b'-q -L -C 8 -3 -o 0x00740000', b'-q -L -C 8 -D -o 0x00740000'))   # IFS2 sem DMA (o DMAC emulado não gera interrupção)
     files = []
     cmds = os.environ.get('CIC_CMDS')                  # arquivo com comandos ksh executados no boot (modo lote)
     if not cmds and os.environ.get('CIC_FULL', '1') == '1':

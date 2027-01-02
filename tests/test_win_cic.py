@@ -203,6 +203,7 @@ class SourceMarkersTest(unittest.TestCase):
         pci = open(os.path.join(ROOT, 'src', 'cic', 'cic_pci.c'), encoding='utf-8').read()
         c = open(os.path.join(ROOT, 'src', 'cic', 'cic.c'), encoding='utf-8').read()
         self.assertIn('CreateFileMappingA', pci)
+        self.assertIn('cic_carmine.c', open(BUILD_SH, encoding='utf-8').read())
         self.assertIn('FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE', pci)
         self.assertIn('AF_INET, SOCK_DGRAM', c)
         self.assertIn('cic_input_thread', c)
