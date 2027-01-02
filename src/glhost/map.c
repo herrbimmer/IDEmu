@@ -87,6 +87,8 @@ static void map_ctx_begin(void){
   glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&map_elem); glGetIntegerv(GL_MATRIX_MODE,&map_mode);
   glGetFloatv(GL_PROJECTION_MATRIX,map_projection); glGetFloatv(GL_MODELVIEW_MATRIX,map_modelview);
   glPushAttrib(GL_ALL_ATTRIB_BITS); glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS); mapctx=1;
+  /* The context is shared with the HMI: with its shader still active the map was composed as a black screen. macOS has a separate, clean context. */
+  glUseProgram(0); glActiveTexture(GL_TEXTURE0); glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE); glColorMask(1,1,1,1);
 }
 static void map_ctx_end(void){
   glFlush(); glPopClientAttrib(); glPopAttrib();

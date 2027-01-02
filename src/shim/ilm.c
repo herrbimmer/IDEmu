@@ -1,6 +1,7 @@
 /* Fake libilmClient: no LayerManagerService; the HMI's EGL window goes straight to the host.
    Layer notifications are answered so that WAL3D believes its layers are visible and keeps rendering. */
 #include "common.h"
+#include "hook_profile.h"
 typedef u32 U;
 #define OK(n) int n(U a,U b,U c,U d){ br_logx("ilm: " #n,a,b,c); return 0; }
 typedef void (*notif_t)(U layer,void *props,U mask);
@@ -9,7 +10,7 @@ static lay_t lay[64]; static int nlay; static U next_layer=1000;
 static lay_t *get(U id){ for(int i=0;i<nlay;i++) if(lay[i].id==id) return &lay[i]; if(nlay<64){ lay_t*l=&lay[nlay++]; l->id=id; l->vis=1; l->opacity=1.0f; return l; } return &lay[63]; }
 static void fire(lay_t *l,U mask){ struct { float f[11]; U orient; U vis; U rest[16]; } p; if(!l->cb) return; memset(&p,0,sizeof p); p.f[0]=l->opacity; p.f[3]=1440;p.f[4]=540;p.f[5]=1440;p.f[6]=540;p.f[9]=1440;p.f[10]=540; ((U*)&p)[13]=l->vis; /* CWal3dNBTevo::visibilityChanged lê a visibilidade em +0x34 */ br_logx("ilm: notify",l->id,l->vis,mask); l->cb(l->id,&p,mask); }
 /* A superficie do mapa fora de redirecionamento e composta por baixo da camada do HMI, no retangulo de destino da camada (host: src/glhost/map.c). */
-static struct { U id,w,h; int vis,redir; } srf[32]; static int nsrf;
+static struct { U id,w,h,rw,rh; int vis,redir; } srf[32]; static int nsrf;
 static int sidx(U id){ int k; for(k=0;k<nsrf;k++) if(srf[k].id==id) return k; if(nsrf==32) return 31; srf[nsrf].id=id; return nsrf++; }
 static int is_map_surface(U id){ return id==0x201; }
 static void map_sync(void){ static U last[5]; U v[5]={0,0,0,0,0}; for(int i=0;i<nlay;i++){ lay_t*l=&lay[i]; if(!l->surf||!is_map_surface(l->surf)) continue; int k=sidx(l->surf); if(l->vis&&srf[k].vis&&!srf[k].redir){ v[0]=1; v[1]=l->dx; v[2]=l->dy; v[3]=l->dw; v[4]=l->dh; } }
@@ -23,12 +24,26 @@ int ilm_layerSetVisibility(U id,u8 v){ lay_t*l=get(id); br_logx("ilm: layerSetVi
 int ilm_layerGetVisibility(U id,u8 *v){ if(v)*v=get(id)->vis; return 0; }
 int ilm_layerSetOpacity(U id,float o){ get(id)->opacity=o; return 0; }
 int ilm_layerAddNotification(U id,notif_t cb){ lay_t*l=get(id); l->cb=cb; br_logx("ilm: addNotification",id,(U)cb,l->vis); l->pending=1; return 0; }
-OK(ilm_init) OK(ilm_destroy) OK(ilm_displaySetRenderOrder)
+/* Tamanho da superfície do mapa. No carro ela nunca muda de tamanho e CWal3dNBTevo::getSurfaceSize guarda o primeiro que lê. Aqui ela segue o pedido do HMI (378x450 na tile da tela
+   inicial, 1440x540 no mapa): com o valor guardado da tile, o mapa atrás de um menu usava coordenadas de textura até 3,81 e saía espremido à esquerda, com a borda esticada no resto.
+   Durante o redirecionamento vale o tamanho com que a textura foi criada (rw, rh). */
+#define MAP_WAL_ID 0x501   /* id da superfície 0x201 dentro do HMI */
+static void map_size(U *w,U *h){ int k=sidx(0x201); *w=srf[k].redir?srf[k].rw:srf[k].w; *h=srf[k].redir?srf[k].rh:srf[k].h; }
+extern void *hk_tramp(U a,void *fn);
+static U *(*surfsize_tramp)(U *out,void *self,U id);
+static U *hk_surfsize(U *out,void *self,U id){ U *r=surfsize_tramp(out,self,id); if(id==MAP_WAL_ID){ U w,h; map_size(&w,&h); if(w&&h){ out[0]=w; out[1]=h; } } return r; }
+int ilm_init(U a,U b,U c,U d){ br_logx("ilm: ilm_init",a,b,c);
+#ifdef A_SURFACE_SIZE
+  const U *p=(const U*)A_SURFACE_SIZE;
+  if(!surfsize_tramp){ if(p[0]==W0_SURFACE_SIZE&&p[1]==W1_SURFACE_SIZE) surfsize_tramp=(U*(*)(U*,void*,U))hk_tramp(A_SURFACE_SIZE,hk_surfsize); br_logx("ilm: surface size hook",surfsize_tramp!=0,p[0],p[1]); }
+#endif
+  return 0; }
+OK(ilm_destroy) OK(ilm_displaySetRenderOrder)
 int ilm_layerAddSurface(U id,U s){ br_logx("ilm: ilm_layerAddSurface",id,s,0); if(is_map_surface(s)||!get(id)->surf) get(id)->surf=s; return 0; }
 int ilm_layerSetDestinationRectangle(U id,U x,U y,U w,U h){ lay_t*l=get(id); l->dx=x; l->dy=y; l->dw=w; l->dh=h; return 0; }
 OK(ilm_layerSetRenderOrder) OK(ilm_layerSetSourceRectangle)
 OK(ilm_surfaceSetSourceRectangle)
-int ilm_startSurfaceRedirect(U id,void *ev){ srf[sidx(id)].redir=1; return 0; }
+int ilm_startSurfaceRedirect(U id,void *ev){ int k=sidx(id); srf[k].rw=srf[k].w; srf[k].rh=srf[k].h; srf[k].redir=1; return 0; }
 int ilm_stopSurfaceRedirect(U id){ srf[sidx(id)].redir=0; if(is_map_surface(id)) map_sync(); /* com a superfície travada, o HMI só para o redirecionamento depois do último commit */ return 0; }
 int ilm_surfaceSetVisibility(U id,u8 v){ srf[sidx(id)].vis=v; if(is_map_surface(id)) map_sync(); /* às vezes não vem commit depois disto */ return 0; }
 /* o HMI confere o tamanho da superficie antes de redireciona-la */

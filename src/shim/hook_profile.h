@@ -84,6 +84,10 @@
 #define A_UNMAP 0x2a0cd04
 #define A_MAP_NOTIFY 0x2a0c498
 #define A_MAP_REDIRECTION 0x3af0a1c
+/* CWal3dNBTevo::getSurfaceSize, hooked by ilm.c; its first two instructions are always checked */
+#define A_SURFACE_SIZE 0x2a058a4
+#define W0_SURFACE_SIZE 0xe92d4870
+#define W1_SURFACE_SIZE 0xe2815008
 #define HOME_POWER_FLAG 0x33b
 #define HOME_AUX_FLAG 0x33a
 #define MAIN_HOME_OFFSET 0x990
