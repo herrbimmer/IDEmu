@@ -87,7 +87,7 @@ navigation engine does not run.
 
 * A Mac with Apple Silicon (iDrive 8 uses the Hypervisor framework) and macOS 14 or later. Python 3 (the system one is enough). NBT Evo / iDrive 5/6 can also run on Linux and WSL; see [Linux/WSL](docs/LINUX.md).
 * **Windows 10/11 (iDrive 5/6 / NBT Evo):** native build for all generations (Python + custom QEMU .exe builds + renderers, no WSL; iDrive 8 is slow on x86 PCs because it runs in TCG): compile once with `windows\Build.ps1` (MSYS2), then `IDEmu.bat`; or use a packaged zip from `windows\Package.ps1`. A WSL2 launcher (`IDEmu-wsl.bat`) is kept as a fallback. See [Windows](docs/WINDOWS.md). Built and run on Windows 10: iDrive 5/6, iDrive 7 and CIC boot to the real HMI; iDrive 8 builds and its pieces start, but its full boot was not verified (the guest needs 12 GiB of committed memory).
-* **Linux (iDrive 5/6 / NBT Evo):** native build with `linux/build-linux.sh`, run with `linux/IDEmu.sh`, package with `linux/package-linux.sh`: see [Linux](docs/LINUX.md).
+* **Linux (iDrive 5/6 / NBT Evo, and experimental iDrive 8):** native build with `linux/build-linux.sh`, run with `linux/IDEmu.sh`, package with `linux/package-linux.sh`: see [Linux](docs/LINUX.md).
 * Your **own firmware packages** (PSdZData / SWFL files). The assistant tells you which exact files each iDrive version needs and can scan a folder
   for them. Nothing is modified; images are built in the project folder.
 * A QEMU build: the project uses custom QEMU 11.1.2 builds (OMAP5, SH7785 and `idemu-shm` devices). Source and recipe: [src/qemu](src/qemu) and

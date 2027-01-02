@@ -2,6 +2,7 @@
 # init do guest do iDrive 8: lista mínima de serviços e o Hmi8 do firmware.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp
+echo "IDEMU-MEM $(grep MemTotal /proc/meminfo)"   # o IDEmu confere se o initramfs continua reservado (retain_initrd, só no Linux)
 mkdir -p /run/wayland /var/run/wayland /var/run/someip /var/data /var/opt/public/hmi /var/begu/IBA /etc/idemu
 ip link set lo up 2>/dev/null
 echo 0 > /proc/sys/vm/compact_unevictable_allowed  # o host lê as páginas dos canais pelo endereço físico

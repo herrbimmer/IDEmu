@@ -1470,6 +1470,8 @@ window.IDE = window.IDE || {};
     ['o servidor de tela do guest (idemuwl) terminou e o HMI não tem onde desenhar; veja logs/boot-diag.txt', 'the guest display server (idemuwl) exited and the HMI has nowhere to draw; see logs/boot-diag.txt'],
     ['o HMI não desenhou em %d minutos; veja logs/boot-diag.txt e logs/console.log', 'the HMI did not draw within %d minutes; see logs/boot-diag.txt and logs/console.log'],
     ['o HMI não desenhou em %d minutos; veja logs/console.log', 'the HMI did not draw within %d minutes; see logs/console.log'],
+    ['mguhost não encontrado em bin/: compile com "linux/build-linux.sh build id8"', 'mguhost not found in bin/: build it with "linux/build-linux.sh build id8"'],
+    ['qemu-system-aarch64 não encontrado: rode "linux/build-linux.sh deps id8"', 'qemu-system-aarch64 not found: run "linux/build-linux.sh deps id8"'],
     ['mguhost.exe não encontrado em bin/: compile com "bash src/mgu22/build-windows.sh host" no shell MSYS2 UCRT64', 'mguhost.exe not found in bin/: build it with "bash src/mgu22/build-windows.sh host" in the MSYS2 UCRT64 shell'],
     ['ANGLE não encontrado: instale o Microsoft Edge ou o Google Chrome (de 64 bits), ou defina IDEMU_ANGLE com a pasta de libEGL.dll e libGLESv2.dll', 'ANGLE not found: install Microsoft Edge or Google Chrome (64-bit), or set IDEMU_ANGLE to the folder with libEGL.dll and libGLESv2.dll'],
     ['(achei, mas de outra arquitetura: %s)', '(found, but of another architecture: %s)'],

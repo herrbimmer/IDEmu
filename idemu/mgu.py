@@ -2,7 +2,10 @@
 
 Windows nativo (ipc.IS_WIN): a RAM do guest é uma seção nomeada (mmap com tagname) aberta pelo QEMU (memory-backend-winshm, src/qemu/hostmem-winshm.c) e pelo
 mguhost.exe; o console do guest é um chardev TCP em 127.0.0.1 (no lugar do FIFO no stdin do QEMU); a entrada vai ao mguhost por UDP em 127.0.0.1; o guest aarch64
-roda em WHPX (só Windows on ARM) ou em TCG (emulação pura, bem mais lenta que o HVF do Mac)."""
+roda em WHPX (só Windows on ARM) ou em TCG (emulação pura, bem mais lenta que o HVF do Mac).
+
+Linux (IS_LINUX): a RAM do guest é um memfd (páginas só existem quando tocadas e não há o limite de tamanho do /dev/shm), aberto pelo QEMU comum da distribuição
+(memory-backend-file) e pelo mguhost por /proc/<pid>/fd/N; o guest roda em TCG; o renderizador usa o EGL/GLES do sistema. O resto é como no macOS. Ver docs/LINUX.md."""
 try: import _posixshmem            # iDrive 8 (macOS): memória compartilhada POSIX; não existe no Windows
 except ImportError: _posixshmem = None
 import glob, json, mmap, os, platform, re, shutil, struct, subprocess, sys, threading, time
@@ -21,8 +24,10 @@ GUEST_FILES = ('libcod.so.0', 'coding.tab', 'libEGL.so.1', 'libGLESv2.so.2', 'id
 BUILD_STEPS = [('kernel e raiz', 10, 'Lendo o kernel e o sistema'), ('IVI e EXT', 25, 'Lendo o contêiner IVI com o HMI'), ('cpio', 55, 'Preparando os arquivos'),
                ('dados da marca', 75, 'Lendo os dados da marca e do carro'), ('juntando', 90, 'Juntando a imagem')]
 IS_WIN = ipc.IS_WIN
+IS_LINUX = sys.platform.startswith('linux')
 EXE = '.exe' if IS_WIN else ''
-QEMU = os.environ.get('IDEMU_QEMU_AARCH64') or (os.path.join(runtime.BIN, 'qemu-system-aarch64.exe') if IS_WIN else 'qemu-system-aarch64')   # macOS/Linux: o do PATH, como sempre
+_QBIN = os.path.join(runtime.BIN, 'qemu-system-aarch64' + EXE)
+QEMU = os.environ.get('IDEMU_QEMU_AARCH64') or (_QBIN if IS_WIN or (IS_LINUX and os.path.isfile(_QBIN)) else 'qemu-system-aarch64')   # macOS/Linux: o do PATH, como sempre
 
 def image_ready():
     return os.path.isfile(OUT + '/base.cpio') and os.path.isfile(OUT + '/Image') and all(os.path.isfile(f'{OUT}/guest/{f}') for f in GUEST_FILES)
@@ -53,7 +58,11 @@ def _pe_machine(path):
     except (OSError, struct.error): return None
 
 def mguhost_path():
-    """Renderizador do host: bin/mguhost.exe (Windows, build-windows.sh) ou mgu22/guest/mguhost (macOS, build.sh)."""
+    """Renderizador do host: bin/mguhost.exe (Windows, build-windows.sh), bin/mguhost (Linux, build-linux.sh) ou mgu22/guest/mguhost (macOS, build.sh)."""
+    if IS_LINUX:
+        p = os.path.join(runtime.BIN, 'mguhost')
+        if os.path.isfile(p): return p
+        raise RuntimeError('mguhost não encontrado em bin/: compile com "linux/build-linux.sh build id8"')
     if not IS_WIN: return OUT + '/guest/mguhost'
     for p in (os.path.join(runtime.BIN, 'mguhost.exe'), os.path.join(OUT, 'guest', 'mguhost.exe')):
         if os.path.isfile(p): return p
@@ -96,6 +105,7 @@ def find_angle():
             tried.append(d)
         raise RuntimeError('ANGLE não encontrado: instale o Microsoft Edge ou o Google Chrome (de 64 bits), ou defina IDEMU_ANGLE com a pasta de libEGL.dll e libGLESv2.dll'
                            + (' (achei, mas de outra arquitetura: %s)' % ', '.join(tried) if tried else ''))
+    if IS_LINUX: return 'system'         # o EGL/GLES da Mesa ou da NVIDIA; IDEMU_ANGLE = pasta com libEGL.so e libGLESv2.so (ex.: /usr/lib/chromium) usa o ANGLE
     pats = ['/Applications/*/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries',
             '/Applications/*/Contents/Frameworks/*Framework.framework/Versions/*/Libraries', '/Applications/*/Contents/Frameworks']
     for pat in pats:
@@ -117,7 +127,8 @@ def _qemu_accels():
     except Exception: return ''
 
 def accel_args():
-    """(argumentos de -accel/-cpu, aceleração real: 'hvf' | 'whpx' | 'tcg'). macOS: HVF. Windows: WHPX só se o host é ARM64 e o QEMU o tem; senão TCG (lento)."""
+    """(argumentos de -accel/-cpu, aceleração real: 'hvf' | 'whpx' | 'tcg'). macOS: HVF. Linux: TCG. Windows: WHPX só se o host é ARM64 e o QEMU o tem; senão TCG (lento)."""
+    if IS_LINUX: return ['-accel', 'tcg,thread=multi', '-cpu', os.environ.get('IDEMU_MGU_CPU') or 'cortex-a76'], 'tcg'
     if not IS_WIN: return ['-accel', 'hvf', '-cpu', 'host'], 'hvf'
     force = (os.environ.get('IDEMU_MGU_ACCEL') or '').lower()
     cpu = os.environ.get('IDEMU_MGU_CPU')
@@ -150,9 +161,45 @@ def _commit_free_mb():
     except Exception: pass
     return 0
 
+class LinuxRam:
+    """RAM do guest no Linux: memfd + mmap. `path` é como o QEMU e o mguhost o abrem; initrd = (deslocamento, tamanho) do initramfs dentro da RAM."""
+    def __init__(self, size):
+        self.fd = os.memfd_create('idemu_ram', os.MFD_CLOEXEC); self.initrd = None; self.lock = threading.Lock(); self.m = None
+        try: os.ftruncate(self.fd, size); self.m = mmap.mmap(self.fd, size, mmap.MAP_SHARED)
+        except BaseException: os.close(self.fd); raise
+        self.path = '/proc/%d/fd/%d' % (os.getpid(), self.fd)
+    def resident_mb(self): return os.fstat(self.fd).st_blocks * 512 >> 20
+    def drop_initrd(self):
+        """Devolve ao host as páginas do initramfs, que o kernel do guest já desempacotou. Só com retain_initrd confirmado (ver initrd_retained). Devolve os MB liberados."""
+        with self.lock:
+            if self.m is None or not self.initrd: return 0
+            pg = mmap.PAGESIZE; off, n = self.initrd; a = (off + pg - 1) // pg * pg; b = (off + n) // pg * pg; self.initrd = None
+            if b <= a: return 0
+            before = self.resident_mb(); self.m.madvise(mmap.MADV_REMOVE, a, b - a)
+            return before - self.resident_mb()
+    def close(self):
+        with self.lock:
+            m, self.m = self.m, None
+            if m is not None: m.close(); os.close(self.fd)
+
+def initrd_retained(lines, initrd_bytes):
+    """O guest confirmou que o initramfs continua reservado (retain_initrd)? Se o kernel o tivesse devolvido, MemTotal seria a RAM toda e aquelas páginas já seriam de outros: apagá-las
+    corromperia o guest. None = a linha ainda não apareceu."""
+    for l in lines:
+        m = re.search(r'IDEMU-MEM MemTotal: *(\d+) kB', l)
+        if m: return int(m.group(1)) * 1024 <= (MB << 20) - initrd_bytes
+    return None
+
+def _mem_available_mb():
+    """Linux: MemAvailable + SwapFree em MB; 0 se não souber."""
+    try:
+        d = dict(l.split(':', 1) for l in open('/proc/meminfo') if ':' in l)
+        return (int(d['MemAvailable'].split()[0]) + int(d['SwapFree'].split()[0])) >> 10
+    except (OSError, KeyError, ValueError): return 0
+
 def _prepare_ram(dtb_out, coding_tab=None):
     """Cria a RAM do guest (objeto POSIX compartilhado) já com o initramfs dentro e grava a árvore de dispositivos.
-    macOS/Linux: devolve None (o objeto fica em SHM). Windows: seção nomeada (mmap com tagname); devolve (mmap, nome): quem chama o mantém aberto até o QEMU e o mguhost
+    macOS: devolve None (o objeto fica em SHM). Linux: devolve o LinuxRam, aberto até o QEMU e o mguhost o abrirem. Windows: seção nomeada (mmap com tagname); devolve (mmap, nome): quem chama o mantém aberto até o QEMU e o mguhost
     abrirem a seção (ela some quando o último handle fecha) e depois o fecha."""
     boot = open(TOOLS + '/guest_boot.sh', 'rb').read()
     if IS_WIN: boot = boot.replace(b'\r\n', b'\n')      # checkout com CRLF quebraria o "#!/bin/sh" do guest
@@ -170,8 +217,10 @@ def _prepare_ram(dtb_out, coding_tab=None):
         for n, f in (('idemu/idemuam', am), ('idemu/audio.tab', tab)): items.append((n, 0o100755, open(f, 'rb').read()))
     items.append(('idemu/usbfake', 0o40755, b''))   # libusb e libudev falsas, só para o devicemanager
     for f in USBFAKE: items.append(('idemu/usbfake/' + f, 0o100755, open(f'{OUT}/guest/{f}', 'rb').read()))
-    name = None
-    if IS_WIN:
+    name = lr = None
+    if IS_LINUX:
+        lr = LinuxRam(MB << 20); m = lr.m
+    elif IS_WIN:
         # nome único por partida: uma seção antiga ainda aberta por um QEMU em encerramento não pode ser reaproveitada (traria canais velhos)
         name = 'idemu_ram_%d_%d' % (os.getpid(), int(time.time() * 1000) & 0xffffffff)
         try: m = mmap.mmap(-1, MB << 20, tagname=name)
@@ -194,17 +243,20 @@ def _prepare_ram(dtb_out, coding_tab=None):
         pos = (pos + 3) & ~3
         ov = _cpio(items); m[pos:pos + len(ov)] = ov; pos += len(ov)
     except BaseException:
-        if IS_WIN: m.close()
+        if lr: lr.close()
+        elif IS_WIN: m.close()
         raise
-    if not IS_WIN: m.close(); os.close(fd)
+    if lr: lr.initrd = (INITRD_AT - GUEST_BASE, pos - (INITRD_AT - GUEST_BASE))
+    elif not IS_WIN: m.close(); os.close(fd)
     d = open(TOOLS + '/virt_mgu22.dtb', 'rb').read()
     end = GUEST_BASE + pos
     ph = struct.pack('>II', 0xdeadbeef, 0xfeedf00d)
     if end > GUEST_BASE + (MB << 20) or ph not in d:
-        if IS_WIN: m.close()
+        if lr: lr.close()
+        elif IS_WIN: m.close()
         raise RuntimeError('initramfs não cabe na RAM do guest')
     open(dtb_out, 'wb').write(d.replace(ph, struct.pack('>II', end >> 32, end & 0xffffffff)))
-    return (m, name) if IS_WIN else None
+    return lr or ((m, name) if IS_WIN else None)
 
 def _tail_file(path, nbytes=6000, nlines=30):
     """Últimas linhas de um log (vazio se não existe)."""
@@ -250,7 +302,7 @@ class MguRuntime(runtime.Runtime):
     def __init__(self, env_dir, env, debug=False):
         runtime.Runtime.__init__(self, env_dir, env)
         self.debug = debug; self.ctl = self.run; self.console_in = os.path.join(self.run, 'console.in'); self._keep = None; self._sock = None
-        self._ram = None; self._ser = None; self._ser_lock = threading.Lock()      # Windows: seção da RAM (mmap) e socket do console do guest
+        self._ram = None; self._ram_last = 0; self._ser = None; self._ser_lock = threading.Lock()      # Windows: seção da RAM (mmap) e socket do console do guest
     def start(self, cold=False):
         if not image_ready(): raise RuntimeError('imagem do iDrive 8 não montada')
         for d in (self.run, self.logd): os.makedirs(d, exist_ok=True)
@@ -301,6 +353,7 @@ class MguRuntime(runtime.Runtime):
                      f'estado: {self.state}; barra: {self.pct}% (estimativa por tempo, não é progresso medido); decorrido: {time.time() - self.t0:.0f} s; marcos: {self.marks}',
                      f'aceleração: {getattr(self, "accel", "?")}; RAM do guest: {MB} MiB',
                      f'quadros (frame_seq): {self.frame_seq()}; QEMU vivo: {alive(getattr(self, "q", None))}; renderizador vivo: {alive(getattr(self, "gl", None))}']
+            if IS_LINUX: lines.append(f'memória livre (RAM + swap): {_mem_available_mb()} MiB; RAM do guest em uso: {self._ram_mb()} MiB')
             if IS_WIN: lines.append(f'memória virtual livre (RAM + paginação): {_commit_free_mb()} MiB')
             lines += [f'{k}={os.environ[k]}' for k in ('IDEMU_MGU_ACCEL', 'IDEMU_MGU_CPU', 'IDEMU_MGU_DLT', 'IDEMU_MGU_USB', 'IDEMU_ANGLE') if os.environ.get(k)]
             lines += ['console: ' + ', '.join(f'{k}={v}' for k, v in ms.items() if k != 'rss_kb'), 'renderizador: ' + ', '.join(f'{k}={v}' for k, v in rs.items())]
@@ -314,6 +367,10 @@ class MguRuntime(runtime.Runtime):
     def _ram_release(self, shm=None):
         """Solta a RAM compartilhada: macOS apaga o nome do objeto POSIX (a memória some junto com os dois processos); Windows fecha o mmap do Python (o QEMU e o
         mguhost já têm a seção aberta; se ainda não tinham, ela some aqui, que é o desejado ao parar)."""
+        if IS_LINUX:
+            r, self._ram = self._ram, None
+            if r is not None: self._ram_last = r.resident_mb() if r.m is not None else 0; r.close()
+            return
         if IS_WIN:
             m, self._ram = self._ram, None
             if m is not None:
@@ -322,6 +379,17 @@ class MguRuntime(runtime.Runtime):
             return
         try: _posixshmem.shm_unlink(SHM)
         except OSError: pass
+    def _ram_mb(self):
+        r = self._ram
+        try: return r.resident_mb() if r is not None else self._ram_last
+        except OSError: return 0
+    def _trim_initrd(self):
+        """Linux: depois que o guest desempacotou o initramfs, devolve ao host os ~3,8 GB da cópia original."""
+        r = self._ram
+        if r is None or not r.initrd: return
+        ok = initrd_retained(_tail_file(os.path.join(self.logd, 'console.log'), 400000, 4000), r.initrd[1])
+        if ok: n = r.drop_initrd(); self._mark('initrd_livre'); print('iDrive 8: %d MB do initramfs devolvidos (RAM do guest em uso: %d MB)' % (n, r.resident_mb()))
+        elif ok is False: r.initrd = None; print('iDrive 8: o kernel não manteve o initramfs reservado; nada a devolver')
     def _ioc_profile(self):
         """Perfil do IOC emulado (mgu22/ioc.json, local), ou None se não houver / IDEMU_IOC_OFF."""
         pf = os.path.join(OUT, 'ioc.json')
@@ -366,9 +434,11 @@ class MguRuntime(runtime.Runtime):
             self.coding_rows = len(tab.splitlines()) if tab else 0
             host = mguhost_path(); qargs, accel = accel_args(); self.accel = accel      # antes de gastar GBs de RAM: falta de mguhost.exe / QEMU aparece logo
             if IS_WIN and not os.path.isfile(QEMU): raise RuntimeError('qemu-system-aarch64.exe não encontrado em bin/: compile com "bash tools/qemu/build-aarch64-windows.sh" no shell MSYS2 UCRT64')
+            if IS_LINUX and not shutil.which(QEMU): raise RuntimeError('qemu-system-aarch64 não encontrado: rode "linux/build-linux.sh deps id8"')
             ram = _prepare_ram(dtb, tab); self._mark('ram')
             shm = SHM
             if IS_WIN: self._ram, shm = ram
+            elif IS_LINUX: self._ram, shm = ram, ram.path
             self.step = 'Iniciando o renderizador'; self.pct = 10
             hl = open(os.path.join(self.logd, 'renderer.log'), 'wb')
             gkw = {}
@@ -378,6 +448,7 @@ class MguRuntime(runtime.Runtime):
             time.sleep(0.5)
             self.ioc_addr = ipc.addr(self.run, 'ioc.sock')
             args = 'console=ttyAMA0 loglevel=3 rdinit=/idemu.sh rootfstype=ramfs selinux=0 enforcing=0 panic=0 log_buf_len=2M' + (' idemu.debug' if self.debug else '') + (' idemu.dlt' if os.environ.get('IDEMU_MGU_DLT') else '') + (' idemu.usb' if os.environ.get('IDEMU_MGU_USB') else '') + (' idemu.ioc' if self._ioc_profile() else '') + ' idemu.time=%d' % time.time()
+            if IS_LINUX: args += ' retain_initrd'       # o kernel não reaproveita a área do initramfs: _trim_initrd a devolve ao host
             if IS_WIN:
                 # console do guest: chardev TCP (QEMU escuta e espera o IDEmu; ver _con_connect). Mais robusto que o stdio do QEMU no Windows, que quer um console de verdade.
                 con = ipc.addr(self.run, 'console.sock')
@@ -393,8 +464,8 @@ class MguRuntime(runtime.Runtime):
                 os.mkfifo(self.console_in); self._keep = os.open(self.console_in, os.O_RDWR)
                 ser = os.path.join(self.logd, 'console.log'); sl = open(ser, 'wb')
                 cmd = [QEMU, '-M', 'virt,gic-version=3,memory-backend=m0'] + qargs + ['-m', str(MB), '-smp', '4', '-nographic', '-serial', 'mon:stdio', '-serial', ipc.chardev(self.ioc_addr),
-                       '-object', f'memory-backend-shm,id=m0,size={MB}M', '-dtb', dtb, '-kernel', OUT + '/Image', '-append', args]
-                env = dict(os.environ, DYLD_INSERT_LIBRARIES=OUT + '/guest/qemushm.dylib', IDEMU_SHM_NAME=SHM)
+                       '-object', f'memory-backend-file,id=m0,size={MB}M,mem-path={shm},share=on' if IS_LINUX else f'memory-backend-shm,id=m0,size={MB}M', '-dtb', dtb, '-kernel', OUT + '/Image', '-append', args]
+                env = None if IS_LINUX else dict(os.environ, DYLD_INSERT_LIBRARIES=OUT + '/guest/qemushm.dylib', IDEMU_SHM_NAME=SHM)
                 self._spawn('q', cmd, stdin=self._keep, stdout=sl, stderr=subprocess.STDOUT, env=env)
                 # shell do guest (ttyAMA0): a entrada é o FIFO que o QEMU lê, a saída é o console.log; o ConsoleMux os expõe em shell.sock e no SSH
                 self.mux = runtime.ConsoleMux(ipc.addr(self.run, 'shell.sock'), self._con_write); self.mux.start()
@@ -407,6 +478,7 @@ class MguRuntime(runtime.Runtime):
             while not self.stop_ev.is_set():
                 if self.q.poll() is not None: raise RuntimeError('o QEMU terminou (%s); veja logs/%s' % (self.q.returncode, 'qemu.log' if IS_WIN else 'console.log'))
                 if self.gl.poll() is not None: raise RuntimeError('o renderizador terminou (%s); veja logs/renderer.log' % self.gl.returncode)
+                if IS_LINUX and not unlinked: self._trim_initrd()
                 if not unlinked and self.frame_seq() >= 1:
                     unlinked = True
                     self._ram_release()

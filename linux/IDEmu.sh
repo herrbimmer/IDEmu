@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Abre o IDEmu no Linux (iDrive 5/6 / NBT Evo). Equivalente do IDEmu.command do macOS.
+# Abre o IDEmu no Linux (iDrive 5/6 / NBT Evo e iDrive 8). Equivalente do IDEmu.command do macOS.
 #
 #   linux/IDEmu.sh [--fast-boot] [--software-gl] [--port N] [--no-browser]
 #
@@ -20,7 +20,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-[[ -x bin/qemu-system-arm && -x bin/glhost ]] || { echo "Faltam bin/qemu-system-arm e bin/glhost: rode  linux/build-linux.sh" >&2; exit 1; }
+# basta uma geração compilada: iDrive 5/6 (bin/qemu-system-arm + bin/glhost) ou iDrive 8 (bin/mguhost)
+[[ ( -x bin/qemu-system-arm && -x bin/glhost ) || -x bin/mguhost ]] || { echo "Faltam bin/qemu-system-arm e bin/glhost: rode  linux/build-linux.sh" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 não encontrado" >&2; exit 1; }
 
 [[ $FAST -eq 1 ]] || export IDEMU_NO_SNAPSHOT=1

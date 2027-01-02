@@ -31,7 +31,10 @@ def msys_bash():
     raise RuntimeError('MSYS2 não encontrado (procurei IDEMU_MSYS2 e C:\\msys64): instale o MSYS2 e rode windows\\build-native.sh, ou defina IDEMU_MSYS2')
 
 def build_guest(sysroot, gdir):
-    """Compila as peças do guest (aarch64) e do host. macOS: src/mgu22/build.sh (zsh). Windows: src/mgu22/build-windows.sh no shell UCRT64 do MSYS2 (clang + ld.lld + gcc)."""
+    """Compila as peças do guest (aarch64) e do host. macOS: src/mgu22/build.sh (zsh). Linux: src/mgu22/build-linux.sh (bash). Windows: src/mgu22/build-windows.sh no shell UCRT64 do MSYS2 (clang + ld.lld + gcc)."""
+    if sys.platform.startswith('linux'):
+        subprocess.check_call(['bash', os.path.join(ROOT, 'src/mgu22/build-linux.sh'), sysroot, gdir], env=dict(os.environ, PYTHON=sys.executable))
+        return
     if os.name != 'nt':
         subprocess.check_call(['zsh', os.path.join(ROOT, 'src/mgu22/build.sh'), sysroot, gdir])
         return

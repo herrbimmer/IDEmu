@@ -52,6 +52,20 @@ Open `http://127.0.0.1:8765`, select the environment and start it. On a Linux de
 
 `IDEMU_NO_SNAPSHOT=1` is recommended because fast-boot snapshot restore has not been validated on this path. Stop the environment before closing the server so no untracked QEMU or renderer processes remain.
 
+## iDrive 8 (experimental)
+
+```sh
+linux/build-linux.sh all id8   # distribution packages (aarch64 QEMU, clang, lld) and bin/mguhost
+linux/IDEmu.sh
+```
+
+The guest is ARM64, so on an x86-64 PC every instruction is emulated (TCG): expect a long first start and a slow interface. There is no saved state.
+
+* **Memory:** the guest has 12 GiB of address space, but Linux only allocates the pages it touches (a `memfd`, not limited by the size of `/dev/shm`). Once the guest has unpacked its initramfs (about 3.8 GB), IDEmu gives the original copy back to the host. On a PC with 16 GB and firmware 007_034_003, about 5 GB of shared memory was in use once it ran; the peak during start-up is about 8 GB (estimated, not measured). Current use is in `logs/boot-diag.txt`.
+* **Graphics:** `mguhost` uses the system EGL/OpenGL ES 3 (Mesa or NVIDIA). `IDEMU_ANGLE=<folder with libEGL.so and libGLESv2.so>` is meant for the ANGLE of a Chromium-based browser, but it did not start in the one place it was tried.
+* **Files:** point IDEmu at the whole PSdZData folder. The image also needs three `swfk` packages that the files step does not list.
+* **Verified:** boots to the picture with BMW firmware 007_034_003 on CachyOS (x86-64), in about a minute and a half and at about 20 frames per second.
+
 ## Verification
 
 The Linux path was exercised with the validated 24-03 HMI at 1440×540. Verification included a real home-screen framebuffer, map-surface composition and rotor/button input; a running QEMU process alone was not treated as success.

@@ -4,7 +4,15 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from idemu import mgu
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from isolated_run import setUpModule, tearDownModule  # noqa: E402,F401
+import isolated_run  # noqa: E402
+
+_linux = mock.patch.object(mgu, 'IS_LINUX', False)            # os testes fingem ser Windows (IS_WIN): o caminho do Linux não pode entrar
+
+
+def setUpModule(): isolated_run.setUpModule(); _linux.start()
+
+
+def tearDownModule(): _linux.stop(); isolated_run.tearDownModule()
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -62,7 +70,7 @@ class AccelTest(unittest.TestCase):
         for k in ('IDEMU_MGU_ACCEL', 'IDEMU_MGU_CPU'): os.environ.pop(k, None)
 
     def test_mac_is_hvf(self):
-        with mock.patch.object(mgu, 'IS_WIN', False):
+        with mock.patch.object(mgu, 'IS_WIN', False), mock.patch.object(mgu, 'IS_LINUX', False):
             self.assertEqual(mgu.accel_args(), (['-accel', 'hvf', '-cpu', 'host'], 'hvf'))
 
     def test_x86_windows_is_tcg(self):

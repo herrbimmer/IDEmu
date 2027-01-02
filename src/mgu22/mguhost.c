@@ -8,6 +8,9 @@
 //   * o quadro vai para <dir>/frame.rgb por CreateFileMapping;
 //   * "mincore" não existe: as páginas tocadas pelo guest saem de QueryWorkingSetEx no processo do QEMU (ver win_scan_mode);
 //   * unsigned long tem 4 bytes (LLP64): `ul` e os campos do canal são de 64 bits.
+//
+// Linux: a RAM do guest é um memfd do Python, passado como caminho (/proc/<pid>/fd/N: sem o limite de tamanho do /dev/shm); o EGL/GLES é o do sistema (<pasta do ANGLE> =
+// "system") ou o ANGLE de uma pasta com libEGL.so e libGLESv2.so (Vulkan por padrão).
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -27,6 +30,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #else
+#ifdef __linux__
+#define _GNU_SOURCE                                            // mincore
+#endif
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -444,6 +450,12 @@ static void dispatch(Chan *c, unsigned op, ul *a) {
       for (int i = 0; i + 1 < n; i += 2) if (at[i] == 0x3033) at[i + 1] = 1;  // SURFACE_TYPE: pbuffer no host
       void *res[64]; int num = 0, want = a[1] > 64 ? 64 : (int)a[1]; if (want < 1) want = 64;
       e_ChooseConfig(dpy, at, res, want, &num);
+#ifdef __linux__
+      if (num < 1) {   // atributo que o driver do host não conhece (0 configurações): o mínimo de que o HMI precisa
+        const int mn[] = { 0x3033, 1, 0x3040, 0x40, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3025, 24, 0x3026, 8, 0x3038 };
+        fprintf(stderr, "[mguhost] ChooseConfig sem resultado (%#x): usando RGBA8 + profundidade + stencil\n", e_GetError()); num = 0; e_ChooseConfig(dpy, mn, res, want, &num);
+      }
+#endif
       fprintf(stderr, "[mguhost] ChooseConfig: %d\n", num);
       ul N = num; wr(c, &N, 8);
       pthread_mutex_lock(&mu);
@@ -455,6 +467,9 @@ static void dispatch(Chan *c, unsigned op, ul *a) {
       int n = cnt(c, a[2]); int *at = (int *)payload(c, n * 4ul); if (!at) bad(c, "atributos", a[2]); at[n] = 0x3038;
       void *share = a[1] && a[1] < MAXO ? ctxs[a[1]] : 0, *cfg = a[0] && a[0] <= (ul)ncfg ? cfgs[a[0] - 1] : 0;
       void *x = e_CreateContext(dpy, cfg, share, at); ul id = 0;
+#ifdef __linux__
+      if (!x) { const int mn[] = { 0x3098, 3, 0x3038 }; fprintf(stderr, "[mguhost] CreateContext recusado (%#x): repetindo só com a versão\n", e_GetError()); x = e_CreateContext(dpy, cfg, share, mn); }
+#endif
       if (x) { pthread_mutex_lock(&mu); if (nctx < MAXO) { id = nctx++; ctxs[id] = x; ctxcfg[id] = cfg; } pthread_mutex_unlock(&mu);
                if (!id) { fprintf(stderr, "[mguhost] contextos demais (%d)\n", MAXO); e_DestroyContext(dpy, x); } }
       fprintf(stderr, "[mguhost] CreateContext share=%" LU " attrs(%d) -> id %" LU " err %x\n", a[1], n, id, x ? 0 : e_GetError());
@@ -662,12 +677,20 @@ static void scan(void) {
 }
 #else
 static void scan(void) {
-  // só páginas já tocadas: ler o resto obrigaria o macOS a alocar toda a RAM do guest
-  static char *vec; const ul HP = 16384; if (!vec) vec = malloc(ramsz / HP + 1); if (!vec) return;
-  if (mincore(ram, ramsz, vec)) memset(vec, 1, ramsz / HP + 1);
-  for (ul off = 0; off + CH_PAGE <= ramsz; off += CH_PAGE) {
-    if (!(vec[off / HP] & 1)) { off = (off / HP + 1) * HP - CH_PAGE; continue; }
-    scan_page(off);
+  // só páginas já tocadas: ler o resto obrigaria o host a alocar toda a RAM do guest (no macOS e no Linux, ler um buraco do shm cria a página).
+  // Em blocos de 2 MiB, com o mincore logo antes da leitura: se o IDEmu devolve o initramfs (LinuxRam.drop_initrd) no meio de uma varredura, um retrato da RAM inteira
+  // já estaria velho e a leitura alocaria de novo os GBs devolvidos.
+  // mincore devolve um byte por página do HOST: 16 KiB no Apple Silicon, 4 KiB no x86
+  enum { BLK = 2 << 20 };
+  static ul HP; if (!HP) HP = (ul)sysconf(_SC_PAGESIZE);
+  char vec[BLK / 4096];
+  for (ul b = 0; b < ramsz; b += BLK) {
+    ul n = ramsz - b < BLK ? ramsz - b : BLK;
+    if (mincore(ram + b, n, (void *)vec)) memset(vec, 1, sizeof vec);
+    for (ul off = 0; off + CH_PAGE <= n; off += CH_PAGE) {
+      if (!(vec[off / HP] & 1)) { off = (off / HP + 1) * HP - CH_PAGE; continue; }
+      scan_page(b + off);
+    }
   }
 }
 #endif
@@ -679,6 +702,34 @@ static void *load_angle(const char *dir, const char *name) {
   HMODULE m = LoadLibraryExA(b, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
   if (!m) fprintf(stderr, "ANGLE: LoadLibrary(%s) falhou, erro %lu\n", b, GetLastError());
   return m;
+}
+#endif
+static int sysgl;   // Linux: EGL/GLES do sistema em vez do ANGLE
+#ifdef __linux__
+// O display serve se dá um contexto GLES 3 atual num pbuffer (é assim que o guest desenha)
+static int egl_try(void *d, const char *how, int *ma, int *mi) {
+  if (!d || !e_Initialize(d, ma, mi)) return 0;
+  const int ca[] = { 0x3033, 1, 0x3040, 0x40, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038 }, xa[] = { 0x3098, 3, 0x3038 }, pa[] = { 0x3057, 16, 0x3056, 16, 0x3038 };
+  void *cfg = 0, *x = 0, *s = 0; int n = 0, ok = 0;
+  e_BindAPI(0x30A0);
+  if (e_ChooseConfig(d, ca, &cfg, 1, &n) && n > 0 && (x = e_CreateContext(d, cfg, 0, xa)) && (s = e_CreatePbufferSurface(d, cfg, pa)) && e_MakeCurrent(d, s, s, x)) {
+    const unsigned char *(*gs)(unsigned) = gp("glGetString");
+    ok = 1; fprintf(stderr, "[mguhost] EGL %d.%d (%s): %s | %s\n", *ma, *mi, how, gs ? (const char *)gs(0x1F01) : "?", gs ? (const char *)gs(0x1F02) : "?");
+    e_MakeCurrent(d, 0, 0, 0);
+  } else fprintf(stderr, "[mguhost] EGL (%s): sem contexto GLES 3 num pbuffer (%#x)\n", how, e_GetError());
+  if (s) e_DestroySurface(d, s);
+  if (x) e_DestroyContext(d, x);
+  if (ok) dpy = d;
+  return ok;
+}
+// ordem: o display da sessão (a placa que o desktop usa), cada dispositivo EGL, e por fim sem superfície (Mesa)
+static int system_display(int *ma, int *mi) {
+  void *(*gd)(void *) = dlsym(hegl, "eglGetDisplay"); int (*qd)(int, void **, int *) = egp ? egp("eglQueryDevicesEXT") : 0;
+  if (gd && egl_try(gd(0), "display da sessão", ma, mi)) return 1;
+  if (!e_GetPlatformDisplayEXT) return 0;
+  void *dv[16]; int n = 0;
+  if (qd && qd(16, dv, &n)) for (int i = 0; i < n; i++) if (egl_try(e_GetPlatformDisplayEXT(0x313F, dv[i], 0), "dispositivo", ma, mi)) return 1;
+  return egl_try(e_GetPlatformDisplayEXT(0x31DD, 0, 0), "sem superfície", ma, mi);
 }
 #endif
 int main(int argc, char **argv) {
@@ -694,11 +745,18 @@ int main(int argc, char **argv) {
   hegl = load_angle(argv[4], "libEGL.dll"); hgl = load_angle(argv[4], "libGLESv2.dll");
   if (!hegl || !hgl) return 1;
 #else
-  int fd = shm_open(argv[1], O_RDWR); if (fd < 0) { perror("ram"); return 1; }
+  int fd = strchr(argv[1] + 1, '/') ? open(argv[1], O_RDWR) : shm_open(argv[1], O_RDWR, 0); if (fd < 0) { perror("ram"); return 1; }
   ram = mmap(0, ramsz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); if (ram == MAP_FAILED) { perror("mmap"); return 1; }
-  char b[2048]; snprintf(b, sizeof b, "%s/libEGL.dylib", argv[4]); hegl = dlopen(b, RTLD_NOW | RTLD_GLOBAL);
-  snprintf(b, sizeof b, "%s/libGLESv2.dylib", argv[4]); hgl = dlopen(b, RTLD_NOW | RTLD_GLOBAL);
-  if (!hegl || !hgl) { fprintf(stderr, "ANGLE: %s\n", dlerror()); return 1; }
+#ifdef __linux__
+  sysgl = !strcmp(argv[4], "system");
+  const char *ne = sysgl ? "libEGL.so.1" : "libEGL.so", *ng = sysgl ? "libGLESv2.so.2" : "libGLESv2.so";
+#else
+  const char *ne = "libEGL.dylib", *ng = "libGLESv2.dylib";
+#endif
+  char b[2048]; snprintf(b, sizeof b, "%s%s%s", sysgl ? "" : argv[4], sysgl ? "" : "/", ne);
+  hegl = dlopen(b, RTLD_NOW | RTLD_GLOBAL); if (!hegl) { fprintf(stderr, "EGL: %s\n", dlerror()); return 1; }
+  snprintf(b, sizeof b, "%s%s%s", sysgl ? "" : argv[4], sysgl ? "" : "/", ng);
+  hgl = dlopen(b, RTLD_NOW | RTLD_GLOBAL); if (!hgl) { fprintf(stderr, "GLES: %s\n", dlerror()); return 1; }
 #endif
   egp = dlsym(hegl, "eglGetProcAddress");
 #define EL(N) e_##N = dlsym(hegl, "egl" #N)
@@ -709,20 +767,28 @@ int main(int argc, char **argv) {
   // MGUHOST_ANGLE_DEVICE (opcional) acrescenta EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE (0x3209) = o valor dado (ex. 0x320B = WARP, o rasterizador por software do D3D11).
 #ifdef _WIN32
   int atype = 0x3208;
+#elif defined(__linux__)
+  int atype = 0x3450;
 #else
   int atype = 0x3489;
 #endif
   { const char *e = getenv("MGUHOST_ANGLE_TYPE"); if (e && *e) atype = (int)strtol(e, 0, 0); }
   int adev = 0; { const char *e = getenv("MGUHOST_ANGLE_DEVICE"); if (e && *e) adev = (int)strtol(e, 0, 0); }
+  int ma = 0, mi = 0;
+#ifdef __linux__
+  if (sysgl) { if (!system_display(&ma, &mi)) { fprintf(stderr, "nenhum EGL com OpenGL ES 3 (driver da placa de vídeo instalado? LIBGL_ALWAYS_SOFTWARE=1 usa o renderizador por software da Mesa)\n"); return 1; } }
+  else
+#endif
+  {
   intptr_t at[8]; int ai[8]; int na = 0;
   at[na++] = 0x3203; at[na++] = atype; if (adev) { at[na++] = 0x3209; at[na++] = adev; } at[na++] = 0x3038; at[na] = 0;
   for (int i = 0; i <= na; i++) ai[i] = (int)at[i];
   dpy = e_GetPlatformDisplay ? e_GetPlatformDisplay(0x3202, 0, at) : 0;
   if (!dpy && e_GetPlatformDisplayEXT) dpy = e_GetPlatformDisplayEXT(0x3202, 0, ai);   // ANGLE sem EGL 1.5: a extensão EGL_ANGLE_platform_angle (atributos EGLint)
-  int ma = 0, mi = 0;
   if (!dpy || !e_Initialize(dpy, &ma, &mi)) { fprintf(stderr, "eglInitialize falhou (display %p, erro %#x)\n", dpy, e_GetError ? e_GetError() : 0); return 1; }
+  }
   e_BindAPI(0x30A0); load_gl();
-  fprintf(stderr, "[mguhost] ANGLE EGL %d.%d pronto (tipo %#x), RAM %" LU " MiB\n", ma, mi, atype, ramsz >> 20);
+  fprintf(stderr, "[mguhost] %s EGL %d.%d pronto (tipo %#x), RAM %" LU " MiB\n", sysgl ? "sistema:" : "ANGLE", ma, mi, sysgl ? 0 : atype, ramsz >> 20);
   pthread_t it; pthread_create(&it, 0, input_thread, 0);
   double started = now();
 #ifdef _WIN32
